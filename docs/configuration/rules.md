@@ -56,7 +56,9 @@ System state expressions:
 - `"%battery-health"`
 - `{ battery-cycles-for = "BAT0" }`
 - `{ battery-health-for = "BAT0" }`
-- `"?discharging"`
+- `"?discharging"`: true if a battery not identified as a peripheral reports
+  `Discharging`. Charge and discharge-rate history can still include peripheral
+  batteries.
 - `"?frequency-available"`
 - `"?turbo-available"`
 - `"$power-profile-preference"`
