@@ -211,7 +211,7 @@ requests, or code contributions, please feel free to contribute.
 
 ### Setup
 
-You will need Cargo and Rust installed on your system. Rust 1.88 or later is
+You will need Cargo and Rust installed on your system. Rust 1.95 or later is
 required. For [direnv](https://direnv.net) users, a `.envrc` is provided, and
 it's usage is encouraged. Especially if you are a Nix user. Alternatively, you
 may use Nix directly for a reproducible developer environment
