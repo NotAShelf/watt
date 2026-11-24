@@ -10,7 +10,7 @@
         alt="Build Status"
       />
     </a>
-    <a alt="License" href="https://github.com/notashelf/watt/blob/master/LICENSE">
+    <a alt="License" href="LICENSE">
       <img
         src="https://img.shields.io/github/license/notashelf/watt?label=License"
         alt="License"
@@ -65,8 +65,8 @@ Watt is a tiny binary with a small footprint, but it packs a punch. Namely:
 - **Device Power Controls**: Tune power-related settings for batteries, ACPI
   platform profiles, disks, USB devices, audio codecs, GPUs, Intel uncore
   frequency and VM memory policy.
-- **Conflict Detection**: Identifies and warns about conflicts with other power
-  management tools.
+- **Conflict Detection**: The NixOS module rejects configurations that enable
+  conflicting power management services.
 - **Powerful Config DSL**: Built on TOML, Watt features a robust configuration
   DSL for conditions, arithmetic, availability checks, target selection and
   fallback values.
@@ -85,7 +85,7 @@ and polkit policy files and a service unit; see
 ### Basic Commands
 
 ```sh
-# Run as a daemon in the background with default configuration
+# Run as a daemon in the foreground with default configuration
 sudo watt
 
 # Run with adjusted logging
