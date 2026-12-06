@@ -10,13 +10,13 @@ license      = "MPL-2.0"
 readme       = true
 repository   = "https://github.com/notashelf/watt"
 rust-version = "1.95"
-version      = "1.4.0"
+version      = "2.0.0-rc1"
 
 [workspace.dependencies]
 # Workspace components
-watt          = { path = "./crates/watt", version = "1.4.0" }
-watt-config   = { path = "./crates/config", version = "1.4.0" }
-watt-platform = { path = "./crates/platform", version = "1.4.0" }
+watt          = { path = "./crates/watt", version = "2.0.0-rc1" }
+watt-config   = { path = "./crates/config", version = "2.0.0-rc1" }
+watt-platform = { path = "./crates/platform", version = "2.0.0-rc1" }
 
 # Other dependencies
 pound   = "0.6.1"
@@ -32,7 +32,7 @@ futures-util    = { default-features = false, features = [ "std" ], version = "0
 jiff            = { default-features = false, features = [ "tz-system", "tzdb-zoneinfo" ], version = "1.1.0" }
 log             = "0.4.35"
 num_cpus        = "1.17.0"
-rustix          = { features = [ "fs" ], version = "1.1.4" }
+rustix          = { features = [ "fs" ], version = "1.1.6" }
 schemars        = "1.2.3"
 serde           = { features = [ "derive" ], version = "1.0.229" }
 serde_json      = "1.0.154"
