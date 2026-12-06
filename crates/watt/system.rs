@@ -250,10 +250,8 @@ struct System {
   virtual_machine: bool,
   chassis_type:    Option<String>,
 
-  load_average_1min:  f64,
-  load_average_5min:  f64,
-  load_average_15min: f64,
-  polling_delay:      Option<Duration>,
+  load_average_1min: f64,
+  polling_delay:     Option<Duration>,
 
   /// All CPUs.
   cpus:             HashSet<Arc<cpu::Cpu>>,
@@ -869,27 +867,12 @@ impl System {
       .context("failed to read load average from '/proc/loadavg'")?
       .context("'/proc/loadavg' doesn't exist, are you on linux?")?;
 
-    let mut parts = content.split_whitespace();
-
-    let (
-      Some(load_average_1min),
-      Some(load_average_5min),
-      Some(load_average_15min),
-    ) = (parts.next(), parts.next(), parts.next())
-    else {
-      bail!(
-        "failed to parse first 3 load average entries due to there not being \
-         enough, content: {content}"
-      );
-    };
+    let load_average_1min =
+      content.split_whitespace().next().with_context(|| {
+        format!("failed to parse load average from '/proc/loadavg': {content}")
+      })?;
 
     self.load_average_1min = load_average_1min
-      .parse::<f64>()
-      .context("failed to parse load average")?;
-    self.load_average_5min = load_average_5min
-      .parse::<f64>()
-      .context("failed to parse load average")?;
-    self.load_average_15min = load_average_15min
       .parse::<f64>()
       .context("failed to parse load average")?;
 
@@ -1329,7 +1312,7 @@ pub struct CpuCapabilities {
   pub maximum_khz:       Option<u64>,
 }
 
-#[derive(Debug)]
+#[derive(Default, Debug)]
 pub struct DaemonState {
   config:                String,
   system:                System,
@@ -1363,22 +1346,9 @@ impl DaemonState {
       }
     }
     let mut state = Self {
-      config: String::new(),
-      system: System::default(),
-      rule_count: 0,
       profile,
       profile_state_path,
-      last_applied_rules: Vec::new(),
-      performance_degraded: None,
-      error_count: 0,
-      latest_error: None,
-      recent_errors: Vec::new(),
-      degraded_conditions: Vec::new(),
-      applied_settings: Vec::new(),
-      polling_diagnostics: PollingDiagnostics::default(),
-      duration_requirements: diagnostics::DurationRequirements::default(),
-      rule_metadata: Vec::new(),
-      evaluation_count: 0,
+      ..Self::default()
     };
     state.set_config(config, rules);
     state
@@ -1451,18 +1421,6 @@ impl DaemonState {
     application_id: String,
   ) -> u32 {
     self.profile.add_hold(profile, reason, application_id)
-  }
-
-  pub fn add_profile_hold_for(
-    &mut self,
-    profile: profile::PowerProfile,
-    reason: String,
-    application_id: String,
-    owner: String,
-  ) -> u32 {
-    self
-      .profile
-      .add_hold_for(profile, reason, application_id, owner)
   }
 
   pub(crate) fn begin_profile_owner_check(

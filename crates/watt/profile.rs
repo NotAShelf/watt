@@ -268,10 +268,6 @@ impl ProfileState {
     removed
   }
 
-  pub fn get_preference(&self) -> PowerProfile {
-    self.preferred_profile
-  }
-
   pub fn get_effective_profile(&self) -> PowerProfile {
     for profile in [
       PowerProfile::PowerSaver,
