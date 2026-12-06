@@ -12,7 +12,6 @@ workspace = true
 
 [dependencies]
 misstep.workspace       = true
-humantime.workspace     = true
 jiff.workspace          = true
 log.workspace           = true
 schemars.workspace      = true

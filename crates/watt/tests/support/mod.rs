@@ -63,13 +63,17 @@ use futures_util::{
   Stream,
   StreamExt as _,
 };
-use nix::{
-  libc,
-  sys::stat::Mode,
-  unistd::mkfifo,
-};
 use process::Process;
 pub use process::isolated_command;
+use rustix::{
+  fs::{
+    CWD,
+    Mode,
+    OFlags,
+    mkfifoat,
+  },
+  io::Errno,
+};
 use tempfile::TempDir;
 use tokio::{
   task::JoinHandle,
@@ -604,7 +608,7 @@ impl Harness {
   pub fn fifo(&self, path: &str) {
     let path = self.path(path);
     fs::remove_file(&path).unwrap();
-    mkfifo(&path, Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
+    mkfifoat(CWD, &path, Mode::RUSR | Mode::WUSR).unwrap();
   }
 
   /// Opening a nonblocking writer succeeds only once the daemon is reading.
@@ -614,7 +618,7 @@ impl Harness {
       self.assert_running();
       match fs::OpenOptions::new()
         .write(true)
-        .custom_flags(libc::O_NONBLOCK)
+        .custom_flags(OFlags::NONBLOCK.bits() as i32)
         .open(self.path(path))
       {
         Ok(file) => {
@@ -624,7 +628,7 @@ impl Harness {
         Err(error) => {
           assert_eq!(
             error.raw_os_error(),
-            Some(libc::ENXIO),
+            Some(Errno::NXIO.raw_os_error()),
             "unexpected FIFO error: {error}"
           );
           false

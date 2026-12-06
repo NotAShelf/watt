@@ -1,4 +1,3 @@
-use humantime::parse_duration;
 use jiff::Timestamp;
 use misstep::{
   ResultExt as _,
@@ -14,6 +13,7 @@ use super::{
   EvalState,
   Expression,
   find_battery,
+  telemetry::parse_window,
 };
 use crate::CpuLog;
 
@@ -460,7 +460,7 @@ fn average_since(
   value: impl Fn(&CpuLog) -> f64,
 ) -> misstep::Result<Option<f64>> {
   let duration = duration.try_into_string()?;
-  let duration = parse_duration(&duration)
+  let duration = parse_window(&duration)
     .with_context(|| format!("failed to parse duration '{duration}'"))?;
 
   let (total, count) = CpuLog::recent(state.cpu_log, state.now, duration)

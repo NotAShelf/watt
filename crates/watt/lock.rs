@@ -5,6 +5,7 @@ use std::{
     self,
     File,
     OpenOptions,
+    TryLockError,
   },
   io::Write as _,
   ops,
@@ -19,17 +20,11 @@ use std::{
   process,
 };
 
-use nix::errno::Errno;
-#[cfg(unix)] use nix::fcntl::{
-  Flock,
-  FlockArg,
-};
-
 #[cfg(not(unix))]
 compile_error!("watt is only supported on Unix-like systems");
 
 pub struct LockFile {
-  lock: Flock<File>,
+  lock: File,
   path: PathBuf,
 }
 
@@ -87,6 +82,17 @@ impl ops::DerefMut for LockFile {
   }
 }
 
+impl Drop for LockFile {
+  fn drop(&mut self) {
+    // Release the lock even if a duplicated file handle outlives the guard.
+    if let Err(error) = self.lock.unlock()
+      && !std::thread::panicking()
+    {
+      panic!("failed to release lock: {error}");
+    }
+  }
+}
+
 impl LockFile {
   pub fn path(&self) -> &Path {
     &self.path
@@ -117,7 +123,7 @@ impl LockFile {
     }
 
     #[allow(clippy::suspicious_open_options)]
-    let file = OpenOptions::new()
+    let mut lock = OpenOptions::new()
       .create(true)
       .read(true)
       .write(true)
@@ -134,21 +140,20 @@ impl LockFile {
         }
       })?;
 
-    let mut lock = Flock::lock(file, FlockArg::LockExclusiveNonblock).map_err(
-      |(_, error)| {
-        let message = if error == Errno::EWOULDBLOCK {
-          Some(lock_contention_message(lock_path))
-        } else {
+    lock.try_lock().map_err(|error| {
+      let message = match error {
+        TryLockError::WouldBlock => lock_contention_message(lock_path),
+        TryLockError::Error(error) => {
           log::error!("failed to acquire lock: {error}");
-          Some(error.to_string())
-        };
+          error.to_string()
+        },
+      };
 
-        LockFileError {
-          path: lock_path.to_owned(),
-          message,
-        }
-      },
-    )?;
+      LockFileError {
+        path:    lock_path.to_owned(),
+        message: Some(message),
+      }
+    })?;
 
     lock.set_len(0).map_err(|error| {
       log::error!(
@@ -187,5 +192,28 @@ impl LockFile {
       lock,
       path: lock_path.to_owned(),
     })
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn lock_reports_owner_and_releases_on_drop() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("lock");
+    let lock = LockFile::acquire(&path).unwrap();
+    let duplicate = lock.try_clone().unwrap();
+    let error = LockFile::acquire(&path)
+      .err()
+      .expect("lock is already held");
+    assert_eq!(
+      error.message.unwrap(),
+      format!("another instance is running (pid {})", process::id())
+    );
+    drop(lock);
+    let _lock = LockFile::acquire(&path).unwrap();
+    drop(duplicate);
   }
 }
