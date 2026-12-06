@@ -16,7 +16,6 @@
         alt="License"
       />
     </a>
-  </div>
   <div>
     Modern, transparent and intelligent utility for CPU management on Linux.
   </div>
