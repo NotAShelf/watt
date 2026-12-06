@@ -155,107 +155,96 @@ impl DaemonConfig {
     diagnostics
   }
 
-  fn verify_disk_hardware(&self) -> misstep::Result<Vec<Diagnostic>> {
-    let inventory =
-      DiskInventory::scan().context("disk hardware discovery failed")?;
-    ensure_complete("disk", &inventory.failures)?;
+  fn verify_inventory_hardware<D>(
+    &self,
+    (label, field): (&str, &str),
+    inventory: misstep::Result<fs::Inventory<D>>,
+    selector: impl Fn(&Rule) -> Option<&Expression>,
+    name: fn(&D) -> &str,
+    mut on_rule: impl FnMut(&Rule, Option<&[D]>, &mut Vec<Diagnostic>),
+    mut verify_device: impl FnMut(&Rule, &D, &mut Vec<Diagnostic>),
+  ) -> misstep::Result<Vec<Diagnostic>> {
+    let inventory = inventory
+      .with_context(|| format!("{label} hardware discovery failed"))?;
+    ensure_complete(label, &inventory.failures)?;
     let mut diagnostics = Vec::new();
     for rule in self.enabled_rules() {
-      verify_alpm(rule, &mut diagnostics);
-      for disk in selected_devices(
-        rule,
-        "disk.for",
-        rule.disk.for_.as_ref(),
-        &inventory.devices,
-        |disk| &disk.name,
-        &mut diagnostics,
-      )
-      .into_iter()
-      .flatten()
-      {
-        verify_disk_controls(rule, disk, &mut diagnostics);
-      }
-    }
-    Ok(diagnostics)
-  }
-
-  fn verify_usb_hardware(&self) -> misstep::Result<Vec<Diagnostic>> {
-    let inventory =
-      UsbInventory::scan().context("USB hardware discovery failed")?;
-    ensure_complete("USB", &inventory.failures)?;
-    let mut diagnostics = Vec::new();
-    for rule in self.enabled_rules() {
-      for device in selected_devices(
-        rule,
-        "usb.for",
-        rule.usb.for_.as_ref(),
-        &inventory.devices,
-        |device| &device.name,
-        &mut diagnostics,
-      )
-      .into_iter()
-      .flatten()
-      {
-        verify_usb_controls(rule, device, &mut diagnostics);
-      }
-    }
-    Ok(diagnostics)
-  }
-
-  fn verify_gpu_hardware(&self) -> misstep::Result<Vec<Diagnostic>> {
-    let inventory =
-      GpuInventory::scan().context("GPU hardware discovery failed")?;
-    ensure_complete("GPU", &inventory.failures)?;
-    let mut diagnostics = Vec::new();
-    for rule in self.enabled_rules() {
-      for gpu in selected_devices(
-        rule,
-        "gpu.for",
-        rule.gpu.for_.as_ref(),
-        &inventory.devices,
-        |gpu| &gpu.name,
-        &mut diagnostics,
-      )
-      .into_iter()
-      .flatten()
-      {
-        verify_gpu_controls(rule, gpu, &mut diagnostics);
-      }
-    }
-    Ok(diagnostics)
-  }
-
-  fn verify_uncore_hardware(&self) -> misstep::Result<Vec<Diagnostic>> {
-    let inventory =
-      UncoreInventory::scan().context("uncore hardware discovery failed")?;
-    ensure_complete("uncore", &inventory.failures)?;
-    let mut diagnostics = Vec::new();
-    for rule in self.enabled_rules() {
+      on_rule(rule, None, &mut diagnostics);
       let Some(selected) = selected_devices(
         rule,
-        "uncore.for",
-        rule.uncore.for_.as_ref(),
+        field,
+        selector(rule),
         &inventory.devices,
-        |device| &device.name,
+        name,
         &mut diagnostics,
       ) else {
         continue;
       };
-      if inventory.devices.is_empty()
-        && (active_action(&rule.uncore.frequency_khz_minimum).is_some()
-          || active_action(&rule.uncore.frequency_khz_maximum).is_some())
-      {
-        diagnostics.push(Diagnostic::warning(
-          rule,
-          "uncore.frequency-khz",
-          "uncore frequency controls are unavailable on this host",
-        ));
-      }
+      on_rule(rule, Some(&inventory.devices), &mut diagnostics);
       for device in selected {
-        verify_uncore_controls(rule, device, &mut diagnostics);
+        verify_device(rule, device, &mut diagnostics);
       }
     }
     Ok(diagnostics)
+  }
+
+  fn verify_disk_hardware(&self) -> misstep::Result<Vec<Diagnostic>> {
+    self.verify_inventory_hardware(
+      ("disk", "disk.for"),
+      DiskInventory::scan(),
+      |rule| rule.disk.for_.as_ref(),
+      |disk| &disk.name,
+      |rule, devices, diagnostics| {
+        if devices.is_none() {
+          verify_alpm(rule, diagnostics);
+        }
+      },
+      verify_disk_controls,
+    )
+  }
+
+  fn verify_usb_hardware(&self) -> misstep::Result<Vec<Diagnostic>> {
+    self.verify_inventory_hardware(
+      ("USB", "usb.for"),
+      UsbInventory::scan(),
+      |rule| rule.usb.for_.as_ref(),
+      |device| &device.name,
+      |_, _, _| {},
+      verify_usb_controls,
+    )
+  }
+
+  fn verify_gpu_hardware(&self) -> misstep::Result<Vec<Diagnostic>> {
+    self.verify_inventory_hardware(
+      ("GPU", "gpu.for"),
+      GpuInventory::scan(),
+      |rule| rule.gpu.for_.as_ref(),
+      |gpu| &gpu.name,
+      |_, _, _| {},
+      verify_gpu_controls,
+    )
+  }
+
+  fn verify_uncore_hardware(&self) -> misstep::Result<Vec<Diagnostic>> {
+    self.verify_inventory_hardware(
+      ("uncore", "uncore.for"),
+      UncoreInventory::scan(),
+      |rule| rule.uncore.for_.as_ref(),
+      |device| &device.name,
+      |rule, devices, diagnostics| {
+        if devices.is_some_and(<[Uncore]>::is_empty)
+          && (active_action(&rule.uncore.frequency_khz_minimum).is_some()
+            || active_action(&rule.uncore.frequency_khz_maximum).is_some())
+        {
+          diagnostics.push(Diagnostic::warning(
+            rule,
+            "uncore.frequency-khz",
+            "uncore frequency controls are unavailable on this host",
+          ));
+        }
+      },
+      verify_uncore_controls,
+    )
   }
 
   fn verify_audio_hardware(&self) -> Vec<Diagnostic> {
@@ -828,23 +817,31 @@ fn verify_charge_threshold_controls(
   }
 }
 
-fn platform_profile_warning(
+fn platform_warning(
   current: &misstep::Result<Option<String>>,
   available: &misstep::Result<Vec<String>>,
-  value: &str,
+  check: impl FnOnce(Option<&str>, &[String]) -> Option<String>,
 ) -> Option<String> {
   match (current, available) {
-    (Ok(None), _) => Some("control is unavailable".into()),
+    (Ok(None), _) => check(None, &[]),
     (Err(error), _) => {
       Some(format!("current platform profile is unknown: {error}"))
     },
     (_, Err(error)) => {
       Some(format!("supported platform profiles are unknown: {error}"))
     },
-    (Ok(current), Ok(available)) => {
-      control_warning(current.as_deref(), available, value)
-    },
+    (Ok(current), Ok(available)) => check(current.as_deref(), available),
   }
+}
+
+fn platform_profile_warning(
+  current: &misstep::Result<Option<String>>,
+  available: &misstep::Result<Vec<String>>,
+  value: &str,
+) -> Option<String> {
+  platform_warning(current, available, |current, available| {
+    control_warning(current, available, value)
+  })
 }
 
 fn platform_alternatives_warning(
@@ -853,25 +850,11 @@ fn platform_alternatives_warning(
   values: &[Expression],
 ) -> Option<String> {
   let candidates = literal_strings(values)?;
-  if candidates.is_empty() {
-    return None;
-  }
-  match (current, available) {
-    (Ok(None), _) => Some("control is unavailable; setting is skipped".into()),
-    (Err(error), _) => {
-      Some(format!("current platform profile is unknown: {error}"))
-    },
-    (_, Err(error)) => {
-      Some(format!("supported platform profiles are unknown: {error}"))
-    },
-    (Ok(current), Ok(available)) => {
-      unavailable_alternatives_warning(
-        &candidates,
-        current.as_deref(),
-        available,
-      )
-    },
-  }
+  (!candidates.is_empty()).then(|| {
+    platform_warning(current, available, |current, available| {
+      unavailable_alternatives_warning(&candidates, current, available)
+    })
+  })?
 }
 
 fn selected_cpu_numbers(rule: &Rule, cpus: &[Cpu]) -> Option<Vec<u32>> {
