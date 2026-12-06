@@ -206,11 +206,7 @@ fn write_verified(
 }
 
 /// Discovered CPUs and failures from CPUs that could not be scanned.
-#[derive(Debug)]
-pub struct CpuInventory {
-  pub cpus:     Vec<Cpu>,
-  pub failures: Vec<String>,
-}
+pub type CpuInventory = fs::Inventory<Cpu>;
 
 impl CpuInventory {
   /// Reads CPU capabilities and telemetry without changing hardware settings.
@@ -250,7 +246,7 @@ impl CpuInventory {
     }
 
     let cache = CpuScanCache::default();
-    let mut cpus = Vec::new();
+    let mut devices = Vec::new();
     let mut failures = Vec::new();
     for number in numbers {
       let mut cpu = Cpu {
@@ -258,18 +254,18 @@ impl CpuInventory {
         ..Cpu::default()
       };
       match cpu.scan(&cache) {
-        Ok(()) => cpus.push(cpu),
+        Ok(()) => devices.push(cpu),
         Err(error) => failures.push(format!("cpu{number}: {error}")),
       }
     }
 
-    if cpus.is_empty() && !failures.is_empty() {
+    if devices.is_empty() && !failures.is_empty() {
       bail!("all CPU scans failed: {}", failures.join("; "));
     }
 
-    log::trace!("detected {len} CPUs", len = cpus.len());
+    log::trace!("detected {len} CPUs", len = devices.len());
 
-    Ok(Self { cpus, failures })
+    Ok(Self { devices, failures })
   }
 }
 
@@ -285,11 +281,7 @@ impl Cpu {
 
   /// Get all CPUs, logging failures from partial discovery.
   pub fn all() -> misstep::Result<Vec<Cpu>> {
-    let inventory = CpuInventory::scan()?;
-    for failure in &inventory.failures {
-      log::error!("CPU scan failed: {failure}");
-    }
-    Ok(inventory.cpus)
+    CpuInventory::scan()?.into_devices("CPU")
   }
 
   /// Scan CPU, tuning local copy of settings.
@@ -1082,8 +1074,8 @@ vendor : second vendor",
 
     let inventory = CpuInventory::scan().unwrap();
 
-    assert_eq!(inventory.cpus.len(), 1);
-    assert_eq!(inventory.cpus[0].number, 1);
+    assert_eq!(inventory.devices.len(), 1);
+    assert_eq!(inventory.devices[0].number, 1);
     assert_eq!(inventory.failures.len(), 1);
     assert!(inventory.failures[0].contains("cpu0"));
     assert!(inventory.failures[0].contains("governor"));

@@ -446,7 +446,7 @@ impl System {
       .collect();
     let inventory = cpu::CpuInventory::scan()?;
     let cpus = inventory
-      .cpus
+      .devices
       .into_iter()
       .map(|mut cpu| {
         cpu.previous_stat = previous_stats.get(&cpu.number).cloned();
@@ -498,7 +498,7 @@ impl System {
       .collect::<Vec<_>>();
     let inventory = power_supply::PowerSupplyInventory::scan()?;
     let power_supplies = inventory
-      .power_supplies
+      .devices
       .into_iter()
       .map(Arc::from)
       .collect::<HashSet<_>>();

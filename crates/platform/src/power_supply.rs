@@ -141,11 +141,7 @@ fn threshold_percentage(value: f64) -> misstep::Result<u8> {
 }
 
 /// Discovered power supplies and errors from incomplete discovery.
-#[derive(Debug)]
-pub struct PowerSupplyInventory {
-  pub power_supplies: Vec<PowerSupply>,
-  pub failures:       Vec<String>,
-}
+pub type PowerSupplyInventory = fs::Inventory<PowerSupply>;
 
 impl PowerSupplyInventory {
   /// Reads power-supply capabilities and telemetry without changing settings.
@@ -155,66 +151,47 @@ impl PowerSupplyInventory {
 
   fn scan_in(root: &Path) -> misstep::Result<Self> {
     log::trace!("detecting power supplies...");
-
-    let mut power_supplies = Vec::new();
-    let mut failures = Vec::new();
-
     log::debug!("scanning power supplies in {}", root.display());
 
-    for entry in fs::read_dir(root)
+    let entries = fs::read_dir(root)
       .context("failed to read power supply entries")?
       .with_context(|| {
         format!("'{}' doesn't exist, are you on linux?", root.display())
-      })?
-    {
-      let entry = match entry {
-        Ok(entry) => entry,
+      })?;
 
-        Err(error) => {
-          failures.push(format!("failed to read power supply entry: {error}"));
-          continue;
-        },
-      };
+    let inventory = Self::scan_entries(entries, "power supply", |entry| {
       let Some(path) = fs::canonicalize(entry.path())? else {
-        continue;
+        return Ok(None);
       };
 
       let mut power_supply = PowerSupply {
         name: entry.file_name().to_string_lossy().into_owned(),
-
         path,
         type_: String::new(),
-
         charge_state: None,
         charge_percent: None,
-
         cycles: None,
         health: None,
-
         charge_threshold_start: 0.0,
         charge_threshold_end: 1.0,
-
         drain_rate_watts: None,
-
         is_from_peripheral: false,
-
         threshold_config: None,
       };
 
-      if let Err(error) = power_supply.scan() {
-        failures.push(format!("failed to scan {power_supply}: {error}"));
-        continue;
-      }
+      power_supply
+        .scan()
+        .with_context(|| format!("failed to scan {power_supply}"))?;
 
-      power_supplies.push(power_supply);
-    }
+      Ok(Some(power_supply))
+    });
 
-    log::trace!("detected {len} power supplies", len = power_supplies.len());
+    log::trace!(
+      "detected {len} power supplies",
+      len = inventory.devices.len()
+    );
 
-    Ok(Self {
-      power_supplies,
-      failures,
-    })
+    Ok(inventory)
   }
 }
 
@@ -224,7 +201,7 @@ impl PowerSupply {
     for failure in &inventory.failures {
       log::warn!("{failure}");
     }
-    Ok(inventory.power_supplies)
+    Ok(inventory.devices)
   }
 
   /// Reads optional numeric telemetry.
@@ -787,7 +764,7 @@ mod tests {
         .iter()
         .any(|failure| failure.contains("broken"))
     );
-    let power_supplies = inventory.power_supplies;
+    let power_supplies = inventory.devices;
 
     assert_eq!(power_supplies.len(), 1);
     assert_eq!(power_supplies[0].name, "BAT0");
