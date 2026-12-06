@@ -512,6 +512,29 @@ fn warns_about_zero_or_overlong_duration_windows() {
 }
 
 #[test]
+fn duration_windows_require_non_negative_elapsed_units() {
+  for (window, duration) in [
+    ("10sec", Duration::from_secs(10)),
+    ("1h30m", Duration::from_secs(5400)),
+    ("1.5s", Duration::from_millis(1500)),
+  ] {
+    assert_eq!(
+      constant_duration(&Expression::String(window.into())),
+      Some(duration),
+      "{window}"
+    );
+  }
+  for window in ["1d", "1w", "1M", "-1s"] {
+    let diagnostics = rule_config(&format!(
+      "cpu.frequency-mhz-minimum={{cpu-usage-since='{window}'}}"
+    ))
+    .verify_static();
+    assert!(has_error(&diagnostics, "cpu.frequency-mhz-minimum"));
+    assert_eq!(constant_duration(&Expression::String(window.into())), None);
+  }
+}
+
+#[test]
 fn rejects_non_string_dynamic_duration_results() {
   for duration in [
     "'%cpu-core-count'",

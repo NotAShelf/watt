@@ -26,14 +26,13 @@ caress  = "0.3.0"
 dbus            = { features = [ "futures", "vendored" ], version = "0.9.12" }
 dbus-crossroads = "0.5.3"
 dbus-tokio      = "0.7.6"
-env_logger      = "0.11.12"
+env_logger      = { default-features = false, features = [ "auto-color" ], version = "0.11.12" }
 futures-channel = "0.3.34"
-futures-util    = "0.3.34"
-humantime       = "2.4.0"
-jiff            = "1.1.0"
+futures-util    = { default-features = false, features = [ "std" ], version = "0.3.34" }
+jiff            = { default-features = false, features = [ "tz-system", "tzdb-zoneinfo" ], version = "1.1.0" }
 log             = "0.4.35"
-nix             = { features = [ "fs" ], version = "0.32.0" }
 num_cpus        = "1.17.0"
+rustix          = { features = [ "fs" ], version = "1.1.4" }
 schemars        = "1.2.3"
 serde           = { features = [ "derive" ], version = "1.0.229" }
 serde_json      = "1.0.154"

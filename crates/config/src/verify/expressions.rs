@@ -1,7 +1,5 @@
 use std::time::Duration;
 
-use humantime::parse_duration;
-
 use super::{
   Diagnostic,
   Expression,
@@ -14,6 +12,7 @@ use super::{
 use crate::{
   HISTORY_SAMPLE_LIMIT,
   MAX_POLL_INTERVAL_SECONDS,
+  telemetry::parse_window,
 };
 
 pub(super) fn verify_rule_expressions(
@@ -189,7 +188,7 @@ fn duration_value_diagnostic(
 ) -> Option<(Severity, String)> {
   match constants::analyze(duration).ok()? {
     constants::Constant::String(value) => {
-      match parse_duration(value) {
+      match parse_window(value) {
         Ok(duration) => {
           sampling_warning(duration).map(|message| (Severity::Warning, message))
         },

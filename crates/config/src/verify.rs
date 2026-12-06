@@ -24,6 +24,7 @@ use super::{
   DaemonConfig,
   Expression,
   Rule,
+  telemetry::parse_window,
 };
 
 mod constants;
@@ -39,7 +40,7 @@ pub fn constant_duration(expression: &Expression) -> Option<Duration> {
   else {
     return None;
   };
-  humantime::parse_duration(value).ok()
+  parse_window(value).ok()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
