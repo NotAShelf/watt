@@ -27,10 +27,10 @@ env_logger      = "0.11.11"
 futures-channel = "0.3.34"
 futures-util    = "0.3.33"
 humantime       = "2.4.0"
-jiff            = "0.2.35"
+jiff            = "1.0.3"
 log             = "0.4.33"
 misstep         = "0.4.1"
-nix             = { features = [ "fs" ], version = "0.31.3" }
+nix             = { features = [ "fs" ], version = "0.32.0" }
 num_cpus        = "1.17.0"
 pound           = "0.6.1"
 schemars        = "1.2.2"
