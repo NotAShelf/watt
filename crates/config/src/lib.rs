@@ -28,6 +28,7 @@ use std::{
     VecDeque,
   },
   fs as stdfs,
+  hash::Hash,
   mem,
   path::Path,
   sync::Arc,
@@ -241,39 +242,33 @@ impl CpusDelta {
 
   fn eval_cpu(&self, state: &EvalState<'_, '_>) -> misstep::Result<cpu::Delta> {
     Ok(cpu::Delta {
-      governor:                      eval_string(
+      governor:                      state.eval_setting(
         &self.governor,
-        state,
         "cpu.governor",
-      )?
-      .map(|value| state.setting(value)),
-      energy_performance_preference: eval_epp(
+        eval_string,
+      )?,
+      energy_performance_preference: state.eval_setting(
         &self.energy_performance_preference,
-        state,
         "cpu.energy-performance-preference",
-      )?
-      .map(|value| state.setting(value)),
-      energy_perf_bias:              eval_string(
+        eval_epp,
+      )?,
+      energy_perf_bias:              state.eval_setting(
         &self.energy_perf_bias,
-        state,
         "cpu.energy-perf-bias",
-      )?
-      .map(|value| state.setting(value)),
-      frequency_minimum:             eval_frequency(
+        eval_string,
+      )?,
+      frequency_minimum:             state.eval_setting(
         &self.frequency_mhz_minimum,
-        state,
         "cpu.frequency-mhz-minimum",
-      )?
-      .map(|value| state.setting(value)),
-      frequency_maximum:             eval_frequency(
+        eval_frequency,
+      )?,
+      frequency_maximum:             state.eval_setting(
         &self.frequency_mhz_maximum,
-        state,
         "cpu.frequency-mhz-maximum",
-      )?
-      .map(|value| state.setting(value)),
-      pm_qos_resume_latency_us:      self
-        .eval_resume_latency(state)?
-        .map(|value| state.setting(value)),
+        eval_frequency,
+      )?,
+      pm_qos_resume_latency_us:      state
+        .setting_opt(self.eval_resume_latency(state)?),
     })
   }
 
@@ -281,23 +276,19 @@ impl CpusDelta {
     &self,
     state: &EvalState<'_, '_>,
   ) -> misstep::Result<Option<String>> {
-    let Some(expression) = &self.pm_qos_resume_latency_us else {
-      return Ok(None);
-    };
-    let Some(value) = expression.eval(state)? else {
-      return Ok(None);
-    };
-    match value {
-      Expression::String(value) if value == "n/a" => Ok(Some(value)),
-      value => {
-        let value = value.try_into_number().context(
-          "`cpu.pm-qos-resume-latency-us` was not a number or \"n/a\"",
-        )?;
-        unsigned_integer(value)
-          .context("invalid `cpu.pm-qos-resume-latency-us`")
-          .map(|value| Some(value.to_string()))
-      },
-    }
+    eval_with(&self.pm_qos_resume_latency_us, state, |value| {
+      match value {
+        Expression::String(value) if value == "n/a" => Ok(value),
+        value => {
+          let value = value.try_into_number().context(
+            "`cpu.pm-qos-resume-latency-us` was not a number or \"n/a\"",
+          )?;
+          unsigned_integer(value)
+            .context("invalid `cpu.pm-qos-resume-latency-us`")
+            .map(|value| value.to_string())
+        },
+      }
+    })
   }
 
   fn eval_global(
@@ -305,24 +296,21 @@ impl CpusDelta {
     state: &EvalState<'_, '_>,
   ) -> misstep::Result<cpu::GlobalDelta> {
     Ok(cpu::GlobalDelta {
-      turbo:                          eval_bool(
+      turbo:                          state.eval_setting(
         &self.turbo,
-        state,
         "cpu.turbo",
-      )?
-      .map(|value| state.setting(value)),
-      pstate_min_performance_percent: eval_percent(
+        eval_bool,
+      )?,
+      pstate_min_performance_percent: state.eval_setting(
         &self.pstate_min_performance_percent,
-        state,
         "cpu.pstate-min-performance-percent",
-      )?
-      .map(|value| state.setting(value)),
-      pstate_max_performance_percent: eval_percent(
+        eval_percent,
+      )?,
+      pstate_max_performance_percent: state.eval_setting(
         &self.pstate_max_performance_percent,
-        state,
         "cpu.pstate-max-performance-percent",
-      )?
-      .map(|value| state.setting(value)),
+        eval_percent,
+      )?,
       dma_latency_us:                 eval_i32(
         &self.dma_latency_us,
         state,
@@ -365,6 +353,19 @@ fn select_devices<'a, D>(
   }))
 }
 
+fn eval_devices<D: Eq + Hash, T>(
+  selector: Option<&Expression>,
+  state: &EvalState<'_, '_>,
+  field: &str,
+  devices: &HashSet<Arc<D>>,
+  name: fn(&D) -> &str,
+  mut make: impl FnMut(&D) -> misstep::Result<T>,
+) -> misstep::Result<HashMap<Arc<D>, T>> {
+  select_devices(selector, state, field, devices, name)?
+    .map(|device| Ok((Arc::clone(device), make(device)?)))
+    .collect()
+}
+
 #[derive(
   Serialize, Deserialize, schemars::JsonSchema, Default, Debug, Clone, PartialEq,
 )]
@@ -396,36 +397,27 @@ impl UncoresDelta {
     state: &EvalState<'_, '_>,
   ) -> misstep::Result<UncoreDeltas> {
     log::debug!("evaluating uncore deltas...");
-
-    let uncores = select_devices(
+    eval_devices(
       self.for_.as_ref(),
       state,
       "uncore.for",
       state.uncores,
       |uncore| &uncore.name,
-    )?;
-    let mut deltas = HashMap::new();
-
-    for uncore in uncores {
-      let delta = uncore::Delta {
-        frequency_khz_minimum: eval_u64(
-          &self.frequency_khz_minimum,
-          state,
-          "uncore.frequency-khz-minimum",
-        )?
-        .map(|value| state.setting(value)),
-        frequency_khz_maximum: eval_u64(
-          &self.frequency_khz_maximum,
-          state,
-          "uncore.frequency-khz-maximum",
-        )?
-        .map(|value| state.setting(value)),
-      };
-
-      deltas.insert(Arc::clone(uncore), delta);
-    }
-
-    Ok(deltas)
+      |_| {
+        Ok(uncore::Delta {
+          frequency_khz_minimum: state.eval_setting(
+            &self.frequency_khz_minimum,
+            "uncore.frequency-khz-minimum",
+            eval_u64,
+          )?,
+          frequency_khz_maximum: state.eval_setting(
+            &self.frequency_khz_maximum,
+            "uncore.frequency-khz-maximum",
+            eval_u64,
+          )?,
+        })
+      },
+    )
   }
 }
 
@@ -451,42 +443,36 @@ pub struct VmDelta {
 impl VmDelta {
   pub fn eval(&self, state: &EvalState<'_, '_>) -> misstep::Result<vm::Delta> {
     let delta = vm::Delta {
-      dirty_bytes:                 eval_u64(
+      dirty_bytes:                 state.eval_setting(
         &self.dirty_bytes,
-        state,
         "vm.dirty-bytes",
-      )?
-      .map(|value| state.setting(value)),
-      dirty_ratio:                 eval_percent(
+        eval_u64,
+      )?,
+      dirty_ratio:                 state.eval_setting(
         &self.dirty_ratio,
-        state,
         "vm.dirty-ratio",
-      )?
-      .map(|value| state.setting(value)),
-      dirty_background_bytes:      eval_u64(
+        eval_percent,
+      )?,
+      dirty_background_bytes:      state.eval_setting(
         &self.dirty_background_bytes,
-        state,
         "vm.dirty-background-bytes",
-      )?
-      .map(|value| state.setting(value)),
-      dirty_background_ratio:      eval_percent(
+        eval_u64,
+      )?,
+      dirty_background_ratio:      state.eval_setting(
         &self.dirty_background_ratio,
-        state,
         "vm.dirty-background-ratio",
-      )?
-      .map(|value| state.setting(value)),
-      transparent_hugepages:       eval_string(
+        eval_percent,
+      )?,
+      transparent_hugepages:       state.eval_setting(
         &self.transparent_hugepages,
-        state,
         "vm.transparent-hugepages",
-      )?
-      .map(|value| state.setting(value)),
-      transparent_hugepage_defrag: eval_string(
+        eval_string,
+      )?,
+      transparent_hugepage_defrag: state.eval_setting(
         &self.transparent_hugepage_defrag,
-        state,
         "vm.transparent-hugepage-defrag",
-      )?
-      .map(|value| state.setting(value)),
+        eval_string,
+      )?,
     };
 
     delta.validate()?;
@@ -518,36 +504,34 @@ impl DisksDelta {
     &self,
     state: &EvalState<'_, '_>,
   ) -> misstep::Result<(DiskDeltas, disk::GlobalDelta)> {
-    let disks = select_devices(
+    let apm = eval_u8(&self.apm, state, "disk.apm")?;
+    let spindown = eval_u8(&self.spindown, state, "disk.spindown")?;
+    let deltas = eval_devices(
       self.for_.as_ref(),
       state,
       "disk.for",
       state.disks,
       |disk| &disk.name,
+      |_| {
+        Ok(disk::Delta {
+          scheduler:     state.eval_setting(
+            &self.scheduler,
+            "disk.scheduler",
+            eval_string,
+          )?,
+          readahead_kib: state.eval_setting(
+            &self.readahead_kib,
+            "disk.readahead-kib",
+            eval_u64,
+          )?,
+          apm:           state.setting_opt(apm),
+          spindown:      state.setting_opt(spindown),
+        })
+      },
     )?;
 
-    let apm = eval_u8(&self.apm, state, "disk.apm")?;
-    let spindown = eval_u8(&self.spindown, state, "disk.spindown")?;
-    let mut deltas = HashMap::new();
-
-    for disk in disks {
-      deltas.insert(Arc::clone(disk), disk::Delta {
-        scheduler:     eval_string(&self.scheduler, state, "disk.scheduler")?
-          .map(|value| state.setting(value)),
-        readahead_kib: eval_u64(
-          &self.readahead_kib,
-          state,
-          "disk.readahead-kib",
-        )?
-        .map(|value| state.setting(value)),
-        apm:           apm.map(|value| state.setting(value)),
-        spindown:      spindown.map(|value| state.setting(value)),
-      });
-    }
-
     Ok((deltas, disk::GlobalDelta {
-      alpm: eval_string(&self.alpm, state, "disk.alpm")?
-        .map(|value| state.setting(value)),
+      alpm: state.eval_setting(&self.alpm, "disk.alpm", eval_string)?,
     }))
   }
 }
@@ -567,14 +551,6 @@ pub struct UsbsDelta {
 
 impl UsbsDelta {
   pub fn eval(&self, state: &EvalState<'_, '_>) -> misstep::Result<UsbDeltas> {
-    let devices = select_devices(
-      self.for_.as_ref(),
-      state,
-      "usb.for",
-      state.usb_devices,
-      |device| &device.name,
-    )?;
-
     let delay_ms = eval_u64(
       &self.autosuspend_delay_seconds,
       state,
@@ -587,21 +563,23 @@ impl UsbsDelta {
       )
     })
     .transpose()?;
-    let mut deltas = HashMap::new();
-
-    for device in devices {
-      deltas.insert(Arc::clone(device), usb::Delta {
-        autosuspend:          eval_bool(
-          &self.autosuspend,
-          state,
-          "usb.autosuspend",
-        )?
-        .map(|value| state.setting(value)),
-        autosuspend_delay_ms: delay_ms.map(|value| state.setting(value)),
-      });
-    }
-
-    Ok(deltas)
+    eval_devices(
+      self.for_.as_ref(),
+      state,
+      "usb.for",
+      state.usb_devices,
+      |device| &device.name,
+      |_| {
+        Ok(usb::Delta {
+          autosuspend:          state.eval_setting(
+            &self.autosuspend,
+            "usb.autosuspend",
+            eval_bool,
+          )?,
+          autosuspend_delay_ms: state.setting_opt(delay_ms),
+        })
+      },
+    )
   }
 }
 
@@ -628,18 +606,16 @@ impl AudioDelta {
     state: &EvalState<'_, '_>,
   ) -> misstep::Result<audio::Delta> {
     Ok(audio::Delta {
-      timeout_seconds:  eval_u64(
+      timeout_seconds:  state.eval_setting(
         &self.timeout_seconds,
-        state,
         "audio.timeout-seconds",
-      )?
-      .map(|value| state.setting(value)),
-      reset_controller: eval_bool(
+        eval_u64,
+      )?,
+      reset_controller: state.eval_setting(
         &self.reset_controller,
-        state,
         "audio.reset-controller",
-      )?
-      .map(|value| state.setting(value)),
+        eval_bool,
+      )?,
     })
   }
 }
@@ -659,14 +635,6 @@ pub struct GpusDelta {
 
 impl GpusDelta {
   pub fn eval(&self, state: &EvalState<'_, '_>) -> misstep::Result<GpuDeltas> {
-    let gpus = select_devices(
-      self.for_.as_ref(),
-      state,
-      "gpu.for",
-      state.gpus,
-      |gpu| &gpu.name,
-    )?;
-
     let panel_power_savings = eval_percent(
       &self.panel_power_savings,
       state,
@@ -681,23 +649,23 @@ impl GpusDelta {
       })
     })
     .transpose()?;
-
-    let mut deltas = HashMap::new();
-
-    for gpu in gpus {
-      deltas.insert(Arc::clone(gpu), gpu::Delta {
-        panel_power_savings: panel_power_savings
-          .map(|value| state.setting(value)),
-        radeon_powersave:    eval_string(
-          &self.radeon_powersave,
-          state,
-          "gpu.radeon-powersave",
-        )?
-        .map(|value| state.setting(value)),
-      });
-    }
-
-    Ok(deltas)
+    eval_devices(
+      self.for_.as_ref(),
+      state,
+      "gpu.for",
+      state.gpus,
+      |gpu| &gpu.name,
+      |_| {
+        Ok(gpu::Delta {
+          panel_power_savings: state.setting_opt(panel_power_savings),
+          radeon_powersave:    state.eval_setting(
+            &self.radeon_powersave,
+            "gpu.radeon-powersave",
+            eval_string,
+          )?,
+        })
+      },
+    )
   }
 }
 
@@ -707,17 +675,28 @@ fn panel_power_savings(value: u64) -> Option<u8> {
   (value <= u64::from(MAX_PANEL_POWER_SAVINGS)).then_some(value as u8)
 }
 
+fn eval_with<T>(
+  expression: &Option<Expression>,
+  state: &EvalState<'_, '_>,
+  convert: impl FnOnce(Expression) -> misstep::Result<T>,
+) -> misstep::Result<Option<T>> {
+  let Some(expression) = expression else {
+    return Ok(None);
+  };
+  expression.eval(state)?.map(convert).transpose()
+}
+
 fn eval_frequency(
   expression: &Option<Expression>,
   state: &EvalState<'_, '_>,
   name: &str,
 ) -> misstep::Result<Option<cpu::frequency::Frequency>> {
-  let Some(value) = eval_number(expression, state, name)? else {
-    return Ok(None);
-  };
-  cpu::frequency::Frequency::from_mhz(value)
-    .with_context(|| format!("invalid `{name}`"))
-    .map(Some)
+  eval_number(expression, state, name)?
+    .map(|value| {
+      cpu::frequency::Frequency::from_mhz(value)
+        .with_context(|| format!("invalid `{name}`"))
+    })
+    .transpose()
 }
 
 fn eval_i32(
@@ -725,16 +704,13 @@ fn eval_i32(
   state: &EvalState<'_, '_>,
   name: &str,
 ) -> misstep::Result<Option<i32>> {
-  let Some(value) = eval_u64(expression, state, name)? else {
-    return Ok(None);
-  };
-
-  i32::try_from(value)
-    .ok()
-    .with_context(|| {
-      format!("invalid `{name}`: {value}; maximum is {}", i32::MAX)
+  eval_u64(expression, state, name)?
+    .map(|value| {
+      i32::try_from(value).ok().with_context(|| {
+        format!("invalid `{name}`: {value}; maximum is {}", i32::MAX)
+      })
     })
-    .map(Some)
+    .transpose()
 }
 
 fn eval_u8(
@@ -742,14 +718,13 @@ fn eval_u8(
   state: &EvalState<'_, '_>,
   name: &str,
 ) -> misstep::Result<Option<u8>> {
-  let Some(value) = eval_u64(expression, state, name)? else {
-    return Ok(None);
-  };
-
-  u8::try_from(value)
-    .ok()
-    .with_context(|| format!("invalid `{name}`: {value}"))
-    .map(Some)
+  eval_u64(expression, state, name)?
+    .map(|value| {
+      u8::try_from(value)
+        .ok()
+        .with_context(|| format!("invalid `{name}`: {value}"))
+    })
+    .transpose()
 }
 
 fn eval_u64(
@@ -757,12 +732,11 @@ fn eval_u64(
   state: &EvalState<'_, '_>,
   name: &str,
 ) -> misstep::Result<Option<u64>> {
-  let Some(value) = eval_number(expression, state, name)? else {
-    return Ok(None);
-  };
-  unsigned_integer(value)
-    .with_context(|| format!("invalid `{name}`"))
-    .map(Some)
+  eval_number(expression, state, name)?
+    .map(|value| {
+      unsigned_integer(value).with_context(|| format!("invalid `{name}`"))
+    })
+    .transpose()
 }
 
 fn eval_number(
@@ -770,17 +744,11 @@ fn eval_number(
   state: &EvalState<'_, '_>,
   name: &str,
 ) -> misstep::Result<Option<f64>> {
-  let Some(expression) = expression else {
-    return Ok(None);
-  };
-  let Some(value) = expression.eval(state)? else {
-    return Ok(None);
-  };
-
-  value
-    .try_into_number()
-    .with_context(|| format!("`{name}` was not a number"))
-    .map(Some)
+  eval_with(expression, state, |value| {
+    value
+      .try_into_number()
+      .with_context(|| format!("`{name}` was not a number"))
+  })
 }
 
 fn unsigned_integer(value: f64) -> misstep::Result<u64> {
@@ -795,17 +763,11 @@ fn eval_string(
   state: &EvalState<'_, '_>,
   name: &str,
 ) -> misstep::Result<Option<String>> {
-  let Some(expression) = expression else {
-    return Ok(None);
-  };
-  let Some(value) = expression.eval(state)? else {
-    return Ok(None);
-  };
-
-  value
-    .try_into_string()
-    .with_context(|| format!("`{name}` was not a string"))
-    .map(Some)
+  eval_with(expression, state, |value| {
+    value
+      .try_into_string()
+      .with_context(|| format!("`{name}` was not a string"))
+  })
 }
 
 fn eval_epp(
@@ -813,21 +775,17 @@ fn eval_epp(
   state: &EvalState<'_, '_>,
   name: &str,
 ) -> misstep::Result<Option<String>> {
-  let Some(expression) = expression else {
-    return Ok(None);
-  };
-  let Some(value) = expression.eval(state)? else {
-    return Ok(None);
-  };
-  match value {
-    Expression::String(value) => Ok(Some(value)),
-    Expression::Number(value) => {
-      numeric_epp(value)
-        .with_context(|| format!("invalid `{name}`: {NUMERIC_EPP_ERROR}"))
-        .map(|value| Some(value.to_string()))
-    },
-    _ => bail!("`{name}` was not a string or numeric EPP value"),
-  }
+  eval_with(expression, state, |value| {
+    match value {
+      Expression::String(value) => Ok(value),
+      Expression::Number(value) => {
+        numeric_epp(value)
+          .with_context(|| format!("invalid `{name}`: {NUMERIC_EPP_ERROR}"))
+          .map(|value| value.to_string())
+      },
+      _ => bail!("`{name}` was not a string or numeric EPP value"),
+    }
+  })
 }
 
 const NUMERIC_EPP_ERROR: &str = "numeric EPP must be an integer from 0 to 255";
@@ -842,17 +800,11 @@ fn eval_bool(
   state: &EvalState<'_, '_>,
   name: &str,
 ) -> misstep::Result<Option<bool>> {
-  let Some(expression) = expression else {
-    return Ok(None);
-  };
-  let Some(value) = expression.eval(state)? else {
-    return Ok(None);
-  };
-
-  value
-    .try_into_boolean()
-    .with_context(|| format!("`{name}` was not a boolean"))
-    .map(Some)
+  eval_with(expression, state, |value| {
+    value
+      .try_into_boolean()
+      .with_context(|| format!("`{name}` was not a boolean"))
+  })
 }
 
 fn eval_percent(
@@ -860,18 +812,12 @@ fn eval_percent(
   state: &EvalState<'_, '_>,
   name: &str,
 ) -> misstep::Result<Option<u8>> {
-  let Some(expression) = expression else {
-    return Ok(None);
-  };
-  expression
-    .eval(state)?
-    .map(|value| {
-      value
-        .try_into_number()
-        .and_then(percentage)
-        .with_context(|| format!("invalid `{name}`"))
-    })
-    .transpose()
+  eval_with(expression, state, |value| {
+    value
+      .try_into_number()
+      .and_then(percentage)
+      .with_context(|| format!("invalid `{name}`"))
+  })
 }
 
 fn percentage(value: f64) -> misstep::Result<u8> {
@@ -916,35 +862,34 @@ pub struct PowersDelta {
 impl PowersDelta {
   pub fn eval(&self, state: &EvalState<'_, '_>) -> PowerSupplyEvalResult {
     log::debug!("evaluating power supply deltas...");
-
-    let power_supplies = select_devices(
+    let deltas = eval_devices(
       self.for_.as_ref(),
       state,
       "power.for",
       state.power_supplies,
       |supply| &supply.name,
+      |power_supply| {
+        let state = state.in_context(EvalContext::PowerSupply(power_supply));
+        Ok(power_supply::Delta {
+          charge_threshold_start: state.setting_opt(
+            eval_number(
+              &self.charge_threshold_start,
+              &state,
+              "power.charge-threshold-start",
+            )?
+            .map(|value| value / 100.0),
+          ),
+          charge_threshold_end:   state.setting_opt(
+            eval_number(
+              &self.charge_threshold_end,
+              &state,
+              "power.charge-threshold-end",
+            )?
+            .map(|value| value / 100.0),
+          ),
+        })
+      },
     )?;
-    let mut deltas = HashMap::new();
-
-    for power_supply in power_supplies {
-      let state = state.in_context(EvalContext::PowerSupply(power_supply));
-      let charge_threshold_start = eval_number(
-        &self.charge_threshold_start,
-        &state,
-        "power.charge-threshold-start",
-      )?
-      .map(|value| state.setting(value / 100.0));
-      let charge_threshold_end = eval_number(
-        &self.charge_threshold_end,
-        &state,
-        "power.charge-threshold-end",
-      )?
-      .map(|value| state.setting(value / 100.0));
-      deltas.insert(Arc::clone(power_supply), power_supply::Delta {
-        charge_threshold_start,
-        charge_threshold_end,
-      });
-    }
 
     let platform_profile =
       eval_string(&self.platform_profile, state, "power.platform-profile")?;
@@ -1383,6 +1328,19 @@ impl<'peripherals, 'context> EvalState<'peripherals, 'context> {
       setting.set_rule(rule);
     }
     setting
+  }
+
+  fn setting_opt<T>(&self, value: Option<T>) -> Option<fs::Setting<T>> {
+    value.map(|value| self.setting(value))
+  }
+
+  fn eval_setting<T>(
+    &self,
+    expression: &Option<Expression>,
+    name: &str,
+    eval: fn(&Option<Expression>, &Self, &str) -> misstep::Result<Option<T>>,
+  ) -> misstep::Result<Option<fs::Setting<T>>> {
+    Ok(self.setting_opt(eval(expression, self, name)?))
   }
 
   fn cpu_value_available(
