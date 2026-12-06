@@ -146,24 +146,12 @@ pub struct Delta {
   pub radeon_powersave:    Option<fs::Setting<String>>,
 }
 
+fs::impl_delta!(Delta {
+  panel_power_savings,
+  radeon_powersave,
+});
+
 impl Delta {
-  pub fn is_some(&self) -> bool {
-    self.panel_power_savings.is_some() && self.radeon_powersave.is_some()
-  }
-
-  pub fn or(self, that: &Self) -> Self {
-    Self {
-      panel_power_savings: fs::prefer(
-        self.panel_power_savings,
-        &that.panel_power_savings,
-      ),
-      radeon_powersave:    fs::prefer(
-        self.radeon_powersave,
-        &that.radeon_powersave,
-      ),
-    }
-  }
-
   pub fn apply(&self, gpu: &Gpu) -> misstep::Result<()> {
     if let Some(setting) = &self.panel_power_savings {
       setting.apply(|&value| gpu.set_panel_power_savings(value))?;

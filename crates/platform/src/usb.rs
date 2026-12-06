@@ -126,21 +126,12 @@ pub struct Delta {
   pub autosuspend_delay_ms: Option<fs::Setting<u64>>,
 }
 
+fs::impl_delta!(Delta {
+  autosuspend,
+  autosuspend_delay_ms,
+});
+
 impl Delta {
-  pub fn is_some(&self) -> bool {
-    self.autosuspend.is_some() && self.autosuspend_delay_ms.is_some()
-  }
-
-  pub fn or(self, that: &Self) -> Self {
-    Self {
-      autosuspend:          fs::prefer(self.autosuspend, &that.autosuspend),
-      autosuspend_delay_ms: fs::prefer(
-        self.autosuspend_delay_ms,
-        &that.autosuspend_delay_ms,
-      ),
-    }
-  }
-
   pub fn apply(&self, device: &UsbDevice) -> misstep::Result<()> {
     if let Some(setting) = &self.autosuspend {
       setting.apply(|&enabled| device.set_autosuspend(enabled))?;

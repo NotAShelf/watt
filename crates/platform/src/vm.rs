@@ -22,45 +22,16 @@ pub struct Delta {
   pub transparent_hugepage_defrag: Option<fs::Setting<String>>,
 }
 
+fs::impl_delta!(Delta {
+  dirty_bytes,
+  dirty_ratio,
+  dirty_background_bytes,
+  dirty_background_ratio,
+  transparent_hugepages,
+  transparent_hugepage_defrag,
+});
+
 impl Delta {
-  pub fn is_some(&self) -> bool {
-    self.dirty_bytes.is_some()
-      && self.dirty_ratio.is_some()
-      && self.dirty_background_bytes.is_some()
-      && self.dirty_background_ratio.is_some()
-      && self.transparent_hugepages.is_some()
-      && self.transparent_hugepage_defrag.is_some()
-  }
-
-  pub fn or(self, that: &Self) -> Self {
-    Self {
-      dirty_bytes:                 fs::prefer(
-        self.dirty_bytes,
-        &that.dirty_bytes,
-      ),
-      dirty_ratio:                 fs::prefer(
-        self.dirty_ratio,
-        &that.dirty_ratio,
-      ),
-      dirty_background_bytes:      fs::prefer(
-        self.dirty_background_bytes,
-        &that.dirty_background_bytes,
-      ),
-      dirty_background_ratio:      fs::prefer(
-        self.dirty_background_ratio,
-        &that.dirty_background_ratio,
-      ),
-      transparent_hugepages:       fs::prefer(
-        self.transparent_hugepages,
-        &that.transparent_hugepages,
-      ),
-      transparent_hugepage_defrag: fs::prefer(
-        self.transparent_hugepage_defrag,
-        &that.transparent_hugepage_defrag,
-      ),
-    }
-  }
-
   pub fn validate(&self) -> misstep::Result<()> {
     if self.dirty_bytes.is_some() && self.dirty_ratio.is_some() {
       bail!("`vm.dirty-bytes` conflicts with `vm.dirty-ratio`");

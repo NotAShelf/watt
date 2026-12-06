@@ -120,6 +120,38 @@ pub fn prefer<T: Clone>(
   }
 }
 
+macro_rules! impl_delta {
+  ($ty:ty { $($field:ident),+ $(,)?; plain: [$($plain:ident),+ $(,)?] }) => {
+    impl $ty {
+      pub fn is_some(&self) -> bool {
+        true $(&& self.$field.is_some())+ $(&& self.$plain.is_some())+
+      }
+
+      pub fn or(self, that: &Self) -> Self {
+        Self {
+          $($field: crate::fs::prefer(self.$field, &that.$field),)+
+          $($plain: self.$plain.or(that.$plain),)+
+        }
+      }
+    }
+  };
+  ($ty:ty { $($field:ident),+ $(,)? }) => {
+    impl $ty {
+      pub fn is_some(&self) -> bool {
+        true $(&& self.$field.is_some())+
+      }
+
+      pub fn or(self, that: &Self) -> Self {
+        Self {
+          $($field: crate::fs::prefer(self.$field, &that.$field),)+
+        }
+      }
+    }
+  };
+}
+
+pub(crate) use impl_delta;
+
 fn writing_rule() -> Option<RuleOrigin> {
   WRITING_RULE.with(|slot| {
     let rule = slot.take();

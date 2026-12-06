@@ -756,6 +756,15 @@ pub struct Delta {
   pub pm_qos_resume_latency_us:      Option<fs::Setting<String>>,
 }
 
+fs::impl_delta!(Delta {
+  governor,
+  energy_performance_preference,
+  energy_perf_bias,
+  frequency_minimum,
+  frequency_maximum,
+  pm_qos_resume_latency_us,
+});
+
 impl Delta {
   pub fn policy_settings(&self) -> Self {
     Self {
@@ -772,41 +781,6 @@ impl Delta {
       energy_perf_bias: self.energy_perf_bias.clone(),
       pm_qos_resume_latency_us: self.pm_qos_resume_latency_us.clone(),
       ..Self::default()
-    }
-  }
-
-  pub fn is_some(&self) -> bool {
-    self.governor.is_some()
-      && self.energy_performance_preference.is_some()
-      && self.energy_perf_bias.is_some()
-      && self.frequency_minimum.is_some()
-      && self.frequency_maximum.is_some()
-      && self.pm_qos_resume_latency_us.is_some()
-  }
-
-  pub fn or(self, that: &Self) -> Self {
-    Self {
-      governor:                      fs::prefer(self.governor, &that.governor),
-      energy_performance_preference: fs::prefer(
-        self.energy_performance_preference,
-        &that.energy_performance_preference,
-      ),
-      energy_perf_bias:              fs::prefer(
-        self.energy_perf_bias,
-        &that.energy_perf_bias,
-      ),
-      frequency_minimum:             fs::prefer(
-        self.frequency_minimum,
-        &that.frequency_minimum,
-      ),
-      frequency_maximum:             fs::prefer(
-        self.frequency_maximum,
-        &that.frequency_maximum,
-      ),
-      pm_qos_resume_latency_us:      fs::prefer(
-        self.pm_qos_resume_latency_us,
-        &that.pm_qos_resume_latency_us,
-      ),
     }
   }
 
@@ -850,31 +824,14 @@ pub struct GlobalDelta {
   pub dma_latency_us:                 Option<i32>,
 }
 
+fs::impl_delta!(GlobalDelta {
+  turbo,
+  pstate_min_performance_percent,
+  pstate_max_performance_percent;
+  plain: [dma_latency_us]
+});
+
 impl GlobalDelta {
-  pub fn is_some(&self) -> bool {
-    self.turbo.is_some()
-      && self.pstate_min_performance_percent.is_some()
-      && self.pstate_max_performance_percent.is_some()
-      && self.dma_latency_us.is_some()
-  }
-
-  pub fn or(self, that: &Self) -> Self {
-    Self {
-      turbo:                          fs::prefer(self.turbo, &that.turbo),
-      pstate_min_performance_percent: fs::prefer(
-        self.pstate_min_performance_percent,
-        &that.pstate_min_performance_percent,
-      ),
-      pstate_max_performance_percent: fs::prefer(
-        self.pstate_max_performance_percent,
-        &that.pstate_max_performance_percent,
-      ),
-      dma_latency_us:                 self
-        .dma_latency_us
-        .or(that.dma_latency_us),
-    }
-  }
-
   pub fn apply<'a>(
     &self,
     cpus: impl Iterator<Item = &'a Cpu>,
