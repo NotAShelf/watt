@@ -1,4 +1,7 @@
-use jiff::Timestamp;
+use jiff::{
+  Timestamp,
+  tz::TimeZone,
+};
 use misstep::{
   ResultExt as _,
   bail,
@@ -395,10 +398,9 @@ impl Expression {
       VirtualMachine => Boolean(state.virtual_machine),
 
       HourOfDay => {
-        let ts = Timestamp::now()
-          .in_tz("local")
+        let zone = TimeZone::try_system()
           .context("failed to get local timezone for `$hour-of-day`")?;
-        Number(ts.hour() as f64)
+        Number(Timestamp::now().to_zoned_datetime(zone).hour() as f64)
       },
 
       PowerSupplyCharge => Number(try_ok!(state.power_supply_charge)),
