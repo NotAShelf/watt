@@ -11,21 +11,12 @@ pub struct Delta {
   pub reset_controller: Option<fs::Setting<bool>>,
 }
 
+fs::impl_delta!(Delta {
+  timeout_seconds,
+  reset_controller,
+});
+
 impl Delta {
-  pub fn is_some(&self) -> bool {
-    self.timeout_seconds.is_some() && self.reset_controller.is_some()
-  }
-
-  pub fn or(self, that: &Self) -> Self {
-    Self {
-      timeout_seconds:  fs::prefer(self.timeout_seconds, &that.timeout_seconds),
-      reset_controller: fs::prefer(
-        self.reset_controller,
-        &that.reset_controller,
-      ),
-    }
-  }
-
   pub fn apply(&self) -> misstep::Result<()> {
     for module in AUDIO_MODULES {
       if let Some(timeout) = &self.timeout_seconds {

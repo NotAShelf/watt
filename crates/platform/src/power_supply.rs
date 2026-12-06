@@ -552,24 +552,12 @@ pub struct Delta {
   pub charge_threshold_end:   Option<fs::Setting<f64>>,
 }
 
+fs::impl_delta!(Delta {
+  charge_threshold_start,
+  charge_threshold_end,
+});
+
 impl Delta {
-  pub fn is_some(&self) -> bool {
-    self.charge_threshold_start.is_some() && self.charge_threshold_end.is_some()
-  }
-
-  pub fn or(self, that: &Self) -> Self {
-    Self {
-      charge_threshold_start: fs::prefer(
-        self.charge_threshold_start,
-        &that.charge_threshold_start,
-      ),
-      charge_threshold_end:   fs::prefer(
-        self.charge_threshold_end,
-        &that.charge_threshold_end,
-      ),
-    }
-  }
-
   pub fn apply(&self, power_supply: &mut PowerSupply) -> misstep::Result<()> {
     let start = self.charge_threshold_start.as_ref();
     let end = self.charge_threshold_end.as_ref();

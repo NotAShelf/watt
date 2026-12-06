@@ -182,23 +182,14 @@ pub struct Delta {
   pub spindown:      Option<fs::Setting<u8>>,
 }
 
+fs::impl_delta!(Delta {
+  scheduler,
+  readahead_kib,
+  apm,
+  spindown,
+});
+
 impl Delta {
-  pub fn is_some(&self) -> bool {
-    self.scheduler.is_some()
-      && self.readahead_kib.is_some()
-      && self.apm.is_some()
-      && self.spindown.is_some()
-  }
-
-  pub fn or(self, that: &Self) -> Self {
-    Self {
-      scheduler:     fs::prefer(self.scheduler, &that.scheduler),
-      readahead_kib: fs::prefer(self.readahead_kib, &that.readahead_kib),
-      apm:           fs::prefer(self.apm, &that.apm),
-      spindown:      fs::prefer(self.spindown, &that.spindown),
-    }
-  }
-
   pub fn apply(&self, disk: &Disk) -> misstep::Result<()> {
     if let Some(setting) = &self.scheduler {
       setting.apply(|value| disk.set_scheduler(value))?;
@@ -223,17 +214,9 @@ pub struct GlobalDelta {
   pub alpm: Option<fs::Setting<String>>,
 }
 
+fs::impl_delta!(GlobalDelta { alpm });
+
 impl GlobalDelta {
-  pub fn is_some(&self) -> bool {
-    self.alpm.is_some()
-  }
-
-  pub fn or(self, that: &Self) -> Self {
-    Self {
-      alpm: fs::prefer(self.alpm, &that.alpm),
-    }
-  }
-
   pub fn apply(&self) -> misstep::Result<()> {
     if let Some(setting) = &self.alpm {
       setting.apply(|value| set_alpm(value))?;

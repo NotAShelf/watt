@@ -142,24 +142,12 @@ pub struct Delta {
   pub frequency_khz_maximum: Option<fs::Setting<u64>>,
 }
 
+fs::impl_delta!(Delta {
+  frequency_khz_minimum,
+  frequency_khz_maximum,
+});
+
 impl Delta {
-  pub fn is_some(&self) -> bool {
-    self.frequency_khz_minimum.is_some() && self.frequency_khz_maximum.is_some()
-  }
-
-  pub fn or(self, that: &Self) -> Self {
-    Self {
-      frequency_khz_minimum: fs::prefer(
-        self.frequency_khz_minimum,
-        &that.frequency_khz_minimum,
-      ),
-      frequency_khz_maximum: fs::prefer(
-        self.frequency_khz_maximum,
-        &that.frequency_khz_maximum,
-      ),
-    }
-  }
-
   pub fn apply(&self, uncore: &Uncore) -> misstep::Result<()> {
     let minimum = self.frequency_khz_minimum.as_ref();
     let maximum = self.frequency_khz_maximum.as_ref();
