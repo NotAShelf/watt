@@ -60,7 +60,7 @@ impl DaemonConfig {
     let inventory =
       CpuInventory::scan().context("CPU hardware discovery failed")?;
     ensure!(
-      !inventory.cpus.is_empty(),
+      !inventory.devices.is_empty(),
       "CPU hardware discovery found no CPUs"
     );
     ensure_complete("CPU", &inventory.failures)?;
@@ -69,7 +69,7 @@ impl DaemonConfig {
     ensure_complete("power-supply", &power.failures)?;
     Ok(
       self
-        .verify_cpu_hardware(&inventory.cpus)
+        .verify_cpu_hardware(&inventory.devices)
         .into_iter()
         .chain(self.verify_platform_hardware())
         .chain(self.verify_disk_hardware()?)
@@ -78,7 +78,7 @@ impl DaemonConfig {
         .chain(self.verify_uncore_hardware()?)
         .chain(self.verify_audio_hardware())
         .chain(self.verify_vm_hardware())
-        .chain(self.verify_power_hardware(&power.power_supplies))
+        .chain(self.verify_power_hardware(&power.devices))
         .collect(),
     )
   }
@@ -1236,7 +1236,7 @@ power.charge-threshold-end = 60
 "#,
     )
     .unwrap();
-    let diagnostics = config.verify_power_hardware(&inventory.power_supplies);
+    let diagnostics = config.verify_power_hardware(&inventory.devices);
     assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
     assert_eq!(diagnostics[0].rule, "unavailable");
     assert_eq!(diagnostics[0].field, "power.charge-threshold-end");
@@ -1382,7 +1382,7 @@ cpu.governor.first-available-governor = [
     )
     .unwrap();
     let inventory = CpuInventory::scan().unwrap();
-    let diagnostics = config.verify_cpu_hardware(&inventory.cpus);
+    let diagnostics = config.verify_cpu_hardware(&inventory.devices);
     assert_eq!(diagnostics.len(), 3);
     assert_eq!(diagnostics[0].rule, "numeric-is-not-advertised");
     assert!(
@@ -1399,7 +1399,7 @@ cpu.governor.first-available-governor = [
 
     fs::remove_file(second.join("scaling_available_governors")).unwrap();
     let inventory = CpuInventory::scan().unwrap();
-    let diagnostics = config.verify_cpu_hardware(&inventory.cpus);
+    let diagnostics = config.verify_cpu_hardware(&inventory.devices);
     assert!(
       diagnostics[1]
         .message
@@ -1434,7 +1434,7 @@ cpu.energy-perf-bias = "balance-power"
     )
     .unwrap();
     let inventory = CpuInventory::scan().unwrap();
-    let diagnostics = config.verify_cpu_hardware(&inventory.cpus);
+    let diagnostics = config.verify_cpu_hardware(&inventory.devices);
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(diagnostics[0].rule, "partial");
     assert_eq!(diagnostics[0].field, "cpu.for");
@@ -1445,7 +1445,7 @@ cpu.energy-perf-bias = "balance-power"
 
     fs::remove_dir_all(fixture.path("/sys/devices/system/cpu/cpu2")).unwrap();
     let inventory = CpuInventory::scan().unwrap();
-    let offline = config.verify_cpu_hardware(&inventory.cpus);
+    let offline = config.verify_cpu_hardware(&inventory.devices);
     assert_eq!(offline[0], diagnostics[0]);
     assert_eq!(offline.len(), 2);
     assert_eq!(offline[1].rule, "whole");
@@ -1499,7 +1499,7 @@ cpu.governor = "missing"
     .unwrap();
     let inventory = CpuInventory::scan().unwrap();
     assert!(inventory.failures.is_empty());
-    let diagnostics = config.verify_cpu_hardware(&inventory.cpus);
+    let diagnostics = config.verify_cpu_hardware(&inventory.devices);
     let fields: Vec<_> = diagnostics
       .iter()
       .map(|d| (d.rule.as_str(), d.field.as_str()))
@@ -1537,15 +1537,15 @@ cpu.frequency-mhz-maximum = 3000
     )
     .unwrap();
     let inventory = CpuInventory::scan().unwrap();
-    assert!(config.verify_cpu_hardware(&inventory.cpus).is_empty());
+    assert!(config.verify_cpu_hardware(&inventory.devices).is_empty());
     fixture.write(policy.join("scaling_driver"), "acpi-cpufreq");
     let inventory = CpuInventory::scan().unwrap();
-    let diagnostics = config.verify_cpu_hardware(&inventory.cpus);
+    let diagnostics = config.verify_cpu_hardware(&inventory.devices);
     assert_eq!(diagnostics.len(), 1);
     assert!(diagnostics[0].message.contains("P-State"));
     fs::remove_file(policy.join("energy_performance_preference")).unwrap();
     let inventory = CpuInventory::scan().unwrap();
-    let diagnostics = config.verify_cpu_hardware(&inventory.cpus);
+    let diagnostics = config.verify_cpu_hardware(&inventory.devices);
     assert_eq!(diagnostics.len(), 1);
     assert!(diagnostics[0].message.contains("unavailable"));
   }
@@ -1613,7 +1613,7 @@ cpu.energy-performance-preference = { first-available-governor = ["missing", "pe
 "#).unwrap();
     assert!(config.verify_static().is_empty());
     let inventory = CpuInventory::scan().unwrap();
-    let diagnostics = config.verify_cpu_hardware(&inventory.cpus);
+    let diagnostics = config.verify_cpu_hardware(&inventory.devices);
     let fields: Vec<_> = diagnostics
       .iter()
       .map(|diagnostic| (diagnostic.rule.as_str(), diagnostic.field.as_str()))
