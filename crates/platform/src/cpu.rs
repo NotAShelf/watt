@@ -62,6 +62,22 @@ impl CpuScanCache {
   }
 }
 
+fn once_cell_try_init<'a, T>(
+  cell: &'a OnceCell<T>,
+  label: &str,
+  init: impl FnOnce() -> misstep::Result<T>,
+) -> misstep::Result<&'a T> {
+  if let Some(value) = cell.get() {
+    return Ok(value);
+  }
+  cell
+    .set(init()?)
+    .map_err(|_| report!("failed to initialize {label} cache"))?;
+  cell
+    .get()
+    .with_context(|| format!("{label} cache was not initialized"))
+}
+
 fn parse_cpu_info(content: &str) -> HashMap<u32, Arc<HashMap<String, String>>> {
   let mut info = HashMap::new();
   let mut current_number = None;
@@ -336,51 +352,48 @@ impl Cpu {
     }
   }
 
+  fn scan_cpufreq_control(
+    &self,
+    current_attr: &str,
+    available_attr: &str,
+    label: &str,
+    available_label: &str,
+  ) -> misstep::Result<(Option<String>, Vec<String>)> {
+    let current = fs::read(self.cpufreq_path(current_attr))
+      .with_context(|| format!("failed to read {self} {label}"))?;
+    let available = if current.is_some() {
+      fs::read(self.cpufreq_path(available_attr))
+        .with_context(|| format!("failed to read {self} {available_label}"))?
+        .as_deref()
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect()
+    } else {
+      Vec::new()
+    };
+    Ok((current, available))
+  }
+
   fn scan_governor(&mut self) -> misstep::Result<()> {
     log::trace!("scanning governor for CPU {number}", number = self.number);
-
-    self.governor = fs::read(self.cpufreq_path("scaling_governor"))
-      .with_context(|| format!("failed to read {self} scaling governor"))?;
-
-    if self.governor.is_none() {
-      return Ok(());
-    }
-
-    let available = fs::read(self.cpufreq_path("scaling_available_governors"))
-      .with_context(|| format!("failed to read {self} available governors"))?;
-    self.available_governors = available
-      .as_deref()
-      .unwrap_or_default()
-      .split_whitespace()
-      .map(str::to_owned)
-      .collect();
-
+    (self.governor, self.available_governors) = self.scan_cpufreq_control(
+      "scaling_governor",
+      "scaling_available_governors",
+      "scaling governor",
+      "available governors",
+    )?;
     Ok(())
   }
 
   fn scan_epp(&mut self) -> misstep::Result<()> {
     log::trace!("scanning EPP for CPU {number}", number = self.number);
-
-    self.epp = fs::read(self.cpufreq_path("energy_performance_preference"))
-      .with_context(|| format!("failed to read {self} EPP"))?;
-
-    if self.epp.is_some() {
-      self.available_epps = 'available_epps: {
-        let Some(content) = fs::read(
-          self.cpufreq_path("energy_performance_available_preferences"),
-        )
-        .with_context(|| format!("failed to read {self} available EPPs"))?
-        else {
-          break 'available_epps Vec::new();
-        };
-
-        content
-          .split_whitespace()
-          .map(ToString::to_string)
-          .collect()
-      };
-    }
-
+    (self.epp, self.available_epps) = self.scan_cpufreq_control(
+      "energy_performance_preference",
+      "energy_performance_available_preferences",
+      "EPP",
+      "available EPPs",
+    )?;
     Ok(())
   }
 
@@ -416,45 +429,28 @@ impl Cpu {
   fn scan_stat(&mut self, cache: &CpuScanCache) -> misstep::Result<()> {
     log::trace!("scanning stat for CPU {number}", number = self.number);
 
-    // OnceCell::get_or_try_init is unstable. Cope:
-    let stat = match cache.stat.get() {
-      Some(stat) => stat,
-
-      None => {
-        let content = fs::read("/proc/stat")
-          .context("failed to read CPU stat")?
-          .context("/proc/stat does not exist")?;
-
-        cache
-          .stat
-          .set(HashMap::from_iter(content.lines().skip(1).filter_map(
-            |line| {
-              let mut parts = line.strip_prefix("cpu")?.split_whitespace();
-
-              let number = parts.next()?.parse().ok()?;
-
-              let stat = CpuStat {
-                user:    parts.next()?.parse().ok()?,
-                nice:    parts.next()?.parse().ok()?,
-                system:  parts.next()?.parse().ok()?,
-                idle:    parts.next()?.parse().ok()?,
-                iowait:  parts.next()?.parse().ok()?,
-                irq:     parts.next()?.parse().ok()?,
-                softirq: parts.next()?.parse().ok()?,
-                steal:   parts.next()?.parse().ok()?,
-              };
-
-              Some((number, stat))
-            },
-          )))
-          .map_err(|_| report!("failed to initialize CPU stat cache"))?;
-
-        cache
-          .stat
-          .get()
-          .context("CPU stat cache was not initialized")?
-      },
-    };
+    let stat = once_cell_try_init(&cache.stat, "CPU stat", || {
+      let content = fs::read("/proc/stat")
+        .context("failed to read CPU stat")?
+        .context("/proc/stat does not exist")?;
+      Ok(HashMap::from_iter(content.lines().skip(1).filter_map(
+        |line| {
+          let mut parts = line.strip_prefix("cpu")?.split_whitespace();
+          let number = parts.next()?.parse().ok()?;
+          let stat = CpuStat {
+            user:    parts.next()?.parse().ok()?,
+            nice:    parts.next()?.parse().ok()?,
+            system:  parts.next()?.parse().ok()?,
+            idle:    parts.next()?.parse().ok()?,
+            iowait:  parts.next()?.parse().ok()?,
+            irq:     parts.next()?.parse().ok()?,
+            softirq: parts.next()?.parse().ok()?,
+            steal:   parts.next()?.parse().ok()?,
+          };
+          Some((number, stat))
+        },
+      )))
+    })?;
 
     // Store current stat as previous before updating to enable delta
     // calculation
@@ -471,32 +467,41 @@ impl Cpu {
   fn scan_info(&mut self, cache: &CpuScanCache) -> misstep::Result<()> {
     log::trace!("scanning info for CPU {number}", number = self.number);
 
-    // OnceCell::get_or_try_init is unstable. Cope:
-    let info = match cache.info.get() {
-      Some(info) => info,
-
-      None => {
-        let content = fs::read("/proc/cpuinfo")
-          .context("failed to read CPU info")?
-          .context("/proc/cpuinfo does not exist")?;
-        cache
-          .info
-          .set(parse_cpu_info(&content))
-          .map_err(|_| report!("failed to initialize CPU info cache"))?;
-        cache
-          .info
-          .get()
-          .context("CPU info cache was not initialized")?
-      },
-    };
+    let info = once_cell_try_init(&cache.info, "CPU info", || {
+      let content = fs::read("/proc/cpuinfo")
+        .context("failed to read CPU info")?
+        .context("/proc/cpuinfo does not exist")?;
+      Ok(parse_cpu_info(&content))
+    })?;
 
     self.info = info.get(&self.number).cloned();
 
     Ok(())
   }
 
+  fn validate_available(
+    &self,
+    label: &str,
+    plural: &str,
+    value: &str,
+    available: &[String],
+  ) -> misstep::Result<()> {
+    if !available.iter().any(|candidate| candidate == value) {
+      bail!(
+        "{label} '{value}' is not available for {self}. available {plural}: {}",
+        available.join(", "),
+      );
+    }
+    Ok(())
+  }
+
   pub fn set_governor(&mut self, governor: &str) -> misstep::Result<()> {
-    self.validate_governor(governor)?;
+    self.validate_available(
+      "governor",
+      "governors",
+      governor,
+      &self.available_governors,
+    )?;
     let path = self.cpufreq_path("scaling_governor");
 
     write_verified(&path, governor, "CPU governor").with_context(|| {
@@ -512,22 +517,6 @@ impl Cpu {
       "CPU {number} governor set to {governor}",
       number = self.number
     );
-
-    Ok(())
-  }
-
-  fn validate_governor(&self, governor: &str) -> misstep::Result<()> {
-    if !self
-      .available_governors
-      .iter()
-      .any(|value| value == governor)
-    {
-      bail!(
-        "governor '{governor}' is not available for {self}. available \
-         governors: {governors}",
-        governors = self.available_governors.join(", "),
-      );
-    }
 
     Ok(())
   }
@@ -612,19 +601,21 @@ impl Cpu {
          in 0..=255"
       );
     }
-    if !self.available_epps.iter().any(|value| value == epp) {
-      bail!(
-        "EPP value '{epp}' is not available for {self}. available EPP values: \
-         {epps}",
-        epps = self.available_epps.join(", "),
-      );
-    }
-
-    Ok(())
+    self.validate_available(
+      "EPP value",
+      "EPP values",
+      epp,
+      &self.available_epps,
+    )
   }
 
   pub fn set_epb(&mut self, epb: &str) -> misstep::Result<()> {
-    self.validate_epb(epb)?;
+    self.validate_available(
+      "EPB value",
+      "EPB values",
+      epb,
+      &self.available_epbs,
+    )?;
     let number = self.number;
     let path =
       format!("/sys/devices/system/cpu/cpu{number}/power/energy_perf_bias");
@@ -643,27 +634,17 @@ impl Cpu {
     Ok(())
   }
 
-  fn validate_epb(&self, epb: &str) -> misstep::Result<()> {
-    if !self.available_epbs.iter().any(|value| value == epb) {
-      bail!(
-        "EPB value '{epb}' is not available for {self}. available EPB values: \
-         {valid}",
-        valid = self.available_epbs.join(", "),
-      );
-    }
-
-    Ok(())
-  }
-
   pub fn set_pm_qos_resume_latency_us(
     &self,
     latency: &str,
   ) -> misstep::Result<()> {
-    self.validate_pm_qos_resume_latency()?;
-    let Self { number, .. } = *self;
+    let number = self.number;
     let path = format!(
       "/sys/devices/system/cpu/cpu{number}/power/pm_qos_resume_latency_us"
     );
+    if !fs::exists(&path) {
+      bail!("PM QoS resume latency is not available for {self}");
+    }
 
     write_verified(&path, latency, "CPU PM QoS resume latency").with_context(
       || {
@@ -682,45 +663,34 @@ impl Cpu {
     Ok(())
   }
 
-  fn validate_pm_qos_resume_latency(&self) -> misstep::Result<()> {
-    let number = self.number;
-    if !fs::exists(format!(
-      "/sys/devices/system/cpu/cpu{number}/power/pm_qos_resume_latency_us"
-    )) {
-      bail!("PM QoS resume latency is not available for {self}");
-    }
+  fn set_pstate_performance_percent(
+    file: &str,
+    bound: &str,
+    percent: u8,
+  ) -> misstep::Result<()> {
+    write_verified(
+      format!("/sys/devices/system/cpu/intel_pstate/{file}"),
+      &percent.to_string(),
+      &format!("Intel P-State {bound} performance"),
+    )
+    .with_context(|| {
+      format!("failed to set Intel P-State {bound} performance percent")
+    })?;
 
+    log::trace!("Intel P-State {bound} performance set to {percent}%");
     Ok(())
   }
 
   pub fn set_pstate_min_performance_percent(
     percent: u8,
   ) -> misstep::Result<()> {
-    write_verified(
-      "/sys/devices/system/cpu/intel_pstate/min_perf_pct",
-      &percent.to_string(),
-      "Intel P-State minimum performance",
-    )
-    .context("failed to set Intel P-State minimum performance percent")?;
-
-    log::trace!("Intel P-State minimum performance set to {percent}%");
-
-    Ok(())
+    Self::set_pstate_performance_percent("min_perf_pct", "minimum", percent)
   }
 
   pub fn set_pstate_max_performance_percent(
     percent: u8,
   ) -> misstep::Result<()> {
-    write_verified(
-      "/sys/devices/system/cpu/intel_pstate/max_perf_pct",
-      &percent.to_string(),
-      "Intel P-State maximum performance",
-    )
-    .context("failed to set Intel P-State maximum performance percent")?;
-
-    log::trace!("Intel P-State maximum performance set to {percent}%");
-
-    Ok(())
+    Self::set_pstate_performance_percent("max_perf_pct", "maximum", percent)
   }
 
   pub fn set_turbo<'a>(
@@ -730,10 +700,6 @@ impl Cpu {
     BoostCapabilities::discover(cpus)
       .context("no supported CPU boost control mechanism found")?
       .write(on)
-  }
-
-  pub fn is_intel_pstate() -> bool {
-    fs::exists("/sys/devices/system/cpu/intel_pstate")
   }
 
   pub fn turbo<'a>(
