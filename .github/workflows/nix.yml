@@ -1,0 +1,42 @@
+name: Build and Cache with Nix
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main"]
+    paths:
+      [
+        ".github/workflows/nix.yml",
+        ".cargo/**",
+        "dbus/**",
+        "crates/**",
+        "xtask/**",
+        "build.rs",
+        "Cargo.toml",
+        "Cargo.lock",
+        "nix/**",
+        "flake.nix",
+        "flake.lock",
+      ]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Nix package build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v31.11.0
+
+      - uses: cachix/cachix-action@v17
+        with:
+          name: watt
+          authToken: "${{ github.event_name != 'pull_request' && secrets.CACHIX_AUTH_TOKEN || '' }}"
+          skipPush: ${{ github.event_name == 'pull_request' }}
+
+      - name: Build Nix package
+        run: nix build --no-link
