@@ -44,8 +44,8 @@ In addition, Watt features a very powerful configuration DSL to allow cooking up
 intricate power management rules to get the _best possible performance_ out of
 your system.
 
-Watt is written in Rust, because "languages such as JS and Python should never
-be used for system level daemons" [^1] Overhead is little to none, and
+Watt is written in Rust, because _"languages such as JS and Python should never
+be used for system level daemons"_[^1] Overhead is little to none, and
 performance is as high as it can be, which should be a standard for all system
 daemons.
 
@@ -85,28 +85,28 @@ and polkit policy files and a service unit; see
 
 ```sh
 # Run as a daemon in the foreground with default configuration
-sudo watt
+$ sudo watt
 
 # Run with adjusted logging
 #
 # You can also use the logform options
 # --quiet and --verbose, and repeat them.
-sudo watt -qqq # Log level: OFF   (won't log)
-sudo watt -qq  # Log level: ERROR (will log only ERROR)
-sudo watt -q   # Log level: WARN  (will log ERROR and up)
-sudo watt      # Log level: INFO  (will log INFO and up)
-sudo watt -v   # Log level: DEBUG (will log DEBUG and up)
-sudo watt -vv  # Log level: TRACE (will log everything)
+$ sudo watt -qqq # Log level: OFF   (won't log)
+$ sudo watt -qq  # Log level: ERROR (will log only ERROR)
+$ sudo watt -q   # Log level: WARN  (will log ERROR and up)
+$ sudo watt      # Log level: INFO  (will log INFO and up)
+$ sudo watt -v   # Log level: DEBUG (will log DEBUG and up)
+$ sudo watt -vv  # Log level: TRACE (will log everything)
 
 # Run with a custom configuration file
-sudo watt --config /path/to/config.toml
+$ sudo watt --config /path/to/config.toml
 
 # Verify configuration without changing hardware
-watt --config /path/to/config.toml --verify-config=hardware
+$ watt --config /path/to/config.toml --verify-config=hardware
 
 # Explain managed settings and adaptive polling through the running daemon
-watt config --json settings
-watt config --json polling
+$ watt config --json settings
+$ watt config --json polling
 ```
 
 ## Configuration
@@ -125,14 +125,14 @@ Configuration sources, in order of precedence:
 - Custom path via `WATT_CONFIG` environment variable (if no flag is specified).
 - Built-in default configuration (if no custom path is specified).
 
-<!--markdownlint-disable MD059 -->
+<!--markdownlint-disable MD059-->
 
 [default config]: ./crates/config/src/config.toml
 
 If no custom config path is provided, Watt uses a built-in default
 configuration. You can find it in the [default config].
 
-<!--markdownlint-enable MD059 -->
+<!--markdownlint-enable MD059-->
 
 Rules can target CPU cores, power supplies, Intel uncore devices, disks, USB
 devices and GPUs with `*.for` selectors where the subsystem has named devices.
@@ -165,14 +165,27 @@ gpu.panel-power-savings = { if.is-chassis-type = "laptop", then = 3 }
 
 ## Troubleshooting
 
+Common issues on Watt boil down three categories:
+
+1. Permission issues
+2. Hardware compatibility
+3. Everything else
+
 ### Permission Issues
 
-The daemon requires root privileges to manage hardware. Read-only `watt config`
-queries do not require root; changes over D-Bus require polkit authorization.
+Permission issues are _generally_ a result of Watt running with insufficient
+privileges. Currently the Watt daemon requires root privileges to manage
+hardware. If this is missing, you'll see an error
 
-### Feature Compatibility
+> [!TIP]
+> Read-only `watt config` queries do not require root; changes over D-Bus
+> require polkit authorization.
 
-Not all features are available on all hardware:
+### Hardware Compatibility
+
+Various vendors have wildly differing views on how hardware should behave. As we
+cannot support all views and implementations, not all features are available on
+all hardware. Namely:
 
 - Turbo boost control requires CPU support for Intel/AMD boost features
 - EPP/EPB settings require CPU driver support
@@ -180,22 +193,29 @@ Not all features are available on all hardware:
 - Disk APM and spindown settings require `hdparm` and compatible drives
 - GPU panel power savings require compatible AMDGPU panel sysfs support
 
-The [support matrix](docs/configuration/hardware.md#support-matrix) lists the
-CPU drivers and controls covered by tests.
+> [!TIP]
+> The [support matrix](docs/configuration/hardware.md#support-matrix) lists the
+> CPU drivers and controls covered by tests.
 
-### Common Problems
+### Everything Else
+
+Rest of the issues don't fall under any specific category, but tend to be one of
+those two:
 
 1. **Settings not applying**: Check for conflicts with other power management
    tools, and run `watt config errors` and `watt config settings` to see which
    writes failed or were changed back
-2. **CPU frequencies fluctuating**: May be due to thermal throttling
-3. **Missing CPU information**: Verify kernel module support for your CPU
+2. **CPU frequencies fluctuating**: May be due to thermal throttling or
+   misconfiguration. If you are running the default configuration and still
+   observe your CPU frequencies to be fluctuating, please create an issue.
 
 See [Troubleshooting](docs/configuration/administration.md#troubleshooting) for
 the daemon diagnostics and what degraded states mean.
 
-While reporting issues, please include your system information and any relevant
-logs.
+> [!IMPORTANT]
+> While reporting issues, please include your system information and any
+> relevant logs. It is quite difficult to debug most hardware related issues
+> with my limited selection of hardware, for which I test Watt exclusively.
 
 ## Contributing
 
@@ -207,6 +227,11 @@ requests, or code contributions, please feel free to contribute.
 > opening an issue first and let us know what you have in mind. Certain features
 > (such as the system tray) are deliberately ignored, and might not be desired
 > in the codebase as they stand. Please discuss those features with us first :)
+
+You may also [support Watt financially](https://github.com/sponsors/NotAShelf)
+to help me get more hardware to test with. This is, by no means, a requirement
+for having a particular line of hardware supported but it helps me prioritize it
+by having hands-on experience.
 
 ### Setup
 
