@@ -436,29 +436,36 @@ impl PowerSupply {
       .map(|config| self.path.join(config.path_end))
   }
 
+  fn set_charge_threshold(
+    &self,
+    kind: &str,
+    path: Option<PathBuf>,
+    threshold: f64,
+  ) -> misstep::Result<f64> {
+    let percent = threshold_percentage(threshold)?;
+    let path = path.ok_or_else(|| {
+      report!(
+        "power supply '{name}' does not support changing charge threshold \
+         levels",
+        name = self.name,
+      )
+    })?;
+    fs::write(&path, &percent.to_string()).with_context(|| {
+      format!("failed to set charge threshold {kind} for {self}")
+    })?;
+    log::trace!("set battery threshold {kind} for {self} to {percent}%");
+    Ok(f64::from(percent) / 100.0)
+  }
+
   pub fn set_charge_threshold_start(
     &mut self,
     charge_threshold_start: f64,
   ) -> misstep::Result<()> {
-    let percent = threshold_percentage(charge_threshold_start)?;
-    fs::write(
-      &self.charge_threshold_path_start().ok_or_else(|| {
-        report!(
-          "power supply '{name}' does not support changing charge threshold \
-           levels",
-          name = self.name,
-        )
-      })?,
-      &percent.to_string(),
-    )
-    .with_context(|| {
-      format!("failed to set charge threshold start for {self}")
-    })?;
-
-    self.charge_threshold_start = f64::from(percent) / 100.0;
-
-    log::trace!("set battery threshold start for {self} to {percent}%");
-
+    self.charge_threshold_start = self.set_charge_threshold(
+      "start",
+      self.charge_threshold_path_start(),
+      charge_threshold_start,
+    )?;
     Ok(())
   }
 
@@ -466,25 +473,11 @@ impl PowerSupply {
     &mut self,
     charge_threshold_end: f64,
   ) -> misstep::Result<()> {
-    let percent = threshold_percentage(charge_threshold_end)?;
-    fs::write(
-      &self.charge_threshold_path_end().ok_or_else(|| {
-        report!(
-          "power supply '{name}' does not support changing charge threshold \
-           levels",
-          name = self.name,
-        )
-      })?,
-      &percent.to_string(),
-    )
-    .with_context(|| {
-      format!("failed to set charge threshold end for {self}")
-    })?;
-
-    self.charge_threshold_end = f64::from(percent) / 100.0;
-
-    log::trace!("set battery threshold end for {self} to {percent}%");
-
+    self.charge_threshold_end = self.set_charge_threshold(
+      "end",
+      self.charge_threshold_path_end(),
+      charge_threshold_end,
+    )?;
     Ok(())
   }
 
