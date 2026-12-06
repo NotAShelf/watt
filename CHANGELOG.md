@@ -14,8 +14,6 @@ can be put in the "Changed" section or, if it's just to remove code or
 functionality, under the "Removed" section.
 -->
 
-## Unreleased
-
 ## 2.0.0
 
 This release involves a grand architectural refactor that has been planned for
@@ -141,6 +139,8 @@ warnings.
 - The NixOS module enables polkit by default, installs the polkit policy, keeps
   the profile state in `/var/lib/watt`, and reloads the daemon when the
   generated configuration changes.
+- `cpu-usage-since` and `load-average-since` no longer accept calendar units.
+  Use `24h` instead of `1d` and `168h` instead of `1w`.
 
 ### Fixed
 
@@ -169,3 +169,5 @@ warnings.
   stale readings.
 - Runtime errors keep their full cause chain, and missing uncore frequency files
   are named by full path.
+- `$hour-of-day` now uses the system timezone and honors `TZ`. This is due to
+  the removal of Humantime, which depends on the now-deprecated Chrono crate.
