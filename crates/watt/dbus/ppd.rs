@@ -27,11 +27,13 @@ use dbus_crossroads::{
 use tokio::sync::RwLock;
 
 use super::{
-  auth::{
-    Caller,
-    authorize,
-  },
+  HasState,
+  access_denied,
+  authorize_caller,
+  caller_from_message,
   connection::CALL_TIMEOUT,
+  invalid_args,
+  property_from_state,
 };
 use crate::{
   profile::{
@@ -48,6 +50,12 @@ const DRIVER_NAME: &str = "watt";
 #[derive(Clone)]
 pub struct PowerProfilesInterface {
   state: Arc<RwLock<DaemonState>>,
+}
+
+impl HasState for PowerProfilesInterface {
+  fn state(&self) -> &Arc<RwLock<DaemonState>> {
+    &self.state
+  }
 }
 
 impl PowerProfilesInterface {
@@ -82,11 +90,13 @@ impl PowerProfilesInterface {
     message: Message,
     profile: String,
   ) -> Result<(), MethodErr> {
-    let caller = Caller::from_message(&message)
-      .map_err(|error| access_denied(error.to_string()))?;
-    authorize(connection.clone(), caller, "dev.notashelf.watt.set-profile")
-      .await
-      .map_err(|error| access_denied(error.to_string()))?;
+    let caller = caller_from_message(&message)?;
+    authorize_caller(
+      connection.clone(),
+      caller,
+      "dev.notashelf.watt.set-profile",
+    )
+    .await?;
     let profile = PowerProfile::from_str(&profile).map_err(|_| {
       invalid_args(format!(
         "invalid profile: {profile}, valid: performance, balanced, power-saver"
@@ -114,16 +124,14 @@ impl PowerProfilesInterface {
     reason: String,
     application_id: String,
   ) -> Result<u32, MethodErr> {
-    let caller = Caller::from_message(&message)
-      .map_err(|error| access_denied(error.to_string()))?;
+    let caller = caller_from_message(&message)?;
     let sender = caller.sender.clone();
-    authorize(
+    authorize_caller(
       connection.clone(),
       caller,
       "dev.notashelf.watt.hold-profile",
     )
-    .await
-    .map_err(|error| access_denied(error.to_string()))?;
+    .await?;
     let profile = PowerProfile::from_str(&profile)
       .map_err(|_| invalid_args(format!("invalid profile: {profile}")))?;
     if profile == PowerProfile::Balanced {
@@ -160,8 +168,7 @@ impl PowerProfilesInterface {
     message: Message,
     cookie: u32,
   ) -> Result<(), MethodErr> {
-    let caller = Caller::from_message(&message)
-      .map_err(|error| access_denied(error.to_string()))?;
+    let caller = caller_from_message(&message)?;
     let owner = caller.sender.clone();
     let released = self
       .state
@@ -170,13 +177,12 @@ impl PowerProfilesInterface {
       .release_profile_hold_for(cookie, Some(&owner));
     match released {
       Err(ReleaseHoldError::NotOwner) => {
-        authorize(
+        authorize_caller(
           connection.clone(),
           caller,
           "dev.notashelf.watt.release-any-profile-hold",
         )
-        .await
-        .map_err(|error| access_denied(error.to_string()))?;
+        .await?;
         self
           .state
           .write()
@@ -262,55 +268,26 @@ pub(crate) fn register(
     builder
       .property::<Vec<String>, _>("Actions")
       .get(|_, _: &mut PowerProfilesInterface| Ok(Vec::new()));
-    builder
-      .property::<String, _>("PerformanceDegraded")
-      .get_async(|mut context, data: &mut PowerProfilesInterface| {
-        let state = data.state.clone();
-        async move {
-          let degraded = state
-            .read()
-            .await
-            .performance_degraded()
-            .unwrap_or_default()
-            .to_owned();
-          context.reply(Ok(degraded))
-        }
-      });
-    builder
-      .property::<String, _>("PerformanceInhibited")
-      .get_async(|mut context, data: &mut PowerProfilesInterface| {
-        let state = data.state.clone();
-        async move {
-          let reason = state
-            .read()
-            .await
-            .profile_holds()
-            .first()
-            .map_or_else(String::new, |hold| hold.reason.clone());
-          context.reply(Ok(reason))
-        }
-      });
-    builder
-      .property::<Vec<PropMap>, _>("ActiveProfileHolds")
-      .get_async(|mut context, data: &mut PowerProfilesInterface| {
-        let state = data.state.clone();
-        async move {
-          let holds = state
-            .read()
-            .await
-            .profile_holds()
-            .into_iter()
-            .map(|hold| {
-              prop_map([
-                ("Profile", boxed(hold.profile.as_str().to_owned())),
-                ("Reason", boxed(hold.reason)),
-                ("ApplicationId", boxed(hold.application_id)),
-              ])
-            })
-            .collect();
-          context.reply(Ok(holds))
-        }
-      });
+    property_from_state(builder, "PerformanceDegraded", |s| {
+      s.performance_degraded().unwrap_or_default().to_owned()
+    });
+    property_from_state(builder, "PerformanceInhibited", |s| {
+      s.profile_holds()
+        .first()
+        .map_or_else(String::new, |hold| hold.reason.clone())
+    });
+    property_from_state(builder, "ActiveProfileHolds", |s| {
+      s.profile_holds()
+        .into_iter()
+        .map(|hold| {
+          prop_map([
+            ("Profile", boxed(hold.profile.as_str().to_owned())),
+            ("Reason", boxed(hold.reason)),
+            ("ApplicationId", boxed(hold.application_id)),
+          ])
+        })
+        .collect::<Vec<_>>()
+    });
 
     builder.method_with_cr_async(
       "HoldProfile",
@@ -420,12 +397,4 @@ pub(crate) fn send_signal<A: AppendAll>(
     .send(message)
     .map(|_| ())
     .map_err(|()| dbus::Error::new_failed("failed to queue D-Bus signal"))
-}
-
-fn access_denied(message: impl Into<String>) -> MethodErr {
-  ("org.freedesktop.DBus.Error.AccessDenied", message.into()).into()
-}
-
-fn invalid_args(message: impl Into<String>) -> MethodErr {
-  ("org.freedesktop.DBus.Error.InvalidArgs", message.into()).into()
 }

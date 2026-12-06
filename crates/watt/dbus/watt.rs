@@ -1,15 +1,12 @@
 use std::{
   collections::HashMap,
-  future::Future,
   sync::Arc,
 };
 
 use dbus::{
   arg::{
     Append,
-    AppendAll,
     Arg,
-    ArgAll,
     PropMap,
     RefArg,
   },
@@ -18,6 +15,7 @@ use dbus::{
 };
 use dbus_crossroads::{
   Crossroads,
+  IfaceBuilder,
   IfaceToken,
   MethodErr,
 };
@@ -32,14 +30,19 @@ use tokio::{
 };
 
 use super::{
-  auth::{
-    Caller,
-    authorize,
-  },
+  HasState,
+  auth::Caller,
+  authorize_caller,
+  caller_from_message,
+  failed,
+  invalid_args,
+  limits,
+  not_supported,
   ppd::{
     boxed,
     prop_map,
   },
+  property_from_state,
 };
 use crate::{
   config::{
@@ -104,6 +107,12 @@ pub struct WattInterface {
   reload: Option<mpsc::Sender<ReloadRequest>>,
 }
 
+impl HasState for WattInterface {
+  fn state(&self) -> &Arc<RwLock<DaemonState>> {
+    &self.state
+  }
+}
+
 pub struct ReloadRequest {
   pub response: oneshot::Sender<misstep::Result<()>>,
 }
@@ -134,9 +143,7 @@ impl WattInterface {
     let Some(reload) = &self.reload else {
       return Err(not_supported("reload is unavailable"));
     };
-    authorize(connection, caller, "dev.notashelf.watt.reload")
-      .await
-      .map_err(|error| access_denied(error.to_string()))?;
+    authorize_caller(connection, caller, "dev.notashelf.watt.reload").await?;
     let (response, result) = oneshot::channel();
     reload
       .try_send(ReloadRequest { response })
@@ -185,283 +192,245 @@ impl WattInterface {
         .collect(),
     )
   }
+}
 
-  async fn get_status(&self) -> PropMap {
-    let state = self.state.read().await;
-    let mut status = PropMap::new();
-    if let Some(log) = state.latest_cpu_log() {
-      status.insert("cpu-usage".to_owned(), boxed(log.usage * 100.0));
-      if let Some(temperature) = log.temperature {
-        status.insert("cpu-temperature".to_owned(), boxed(temperature));
-      }
-    }
-    status.insert(
-      "profile".to_owned(),
-      boxed(state.active_profile().as_str().to_owned()),
-    );
-    status.insert("is-discharging".to_owned(), boxed(state.is_discharging()));
-    status.insert("error-count".to_owned(), boxed(state.error_count() as u64));
-    status.insert(
-      "performance-degraded".to_owned(),
+fn status_map(state: &DaemonState) -> Result<PropMap, MethodErr> {
+  let mut status = prop_map([
+    ("profile", boxed(state.active_profile().as_str().to_owned())),
+    ("is-discharging", boxed(state.is_discharging())),
+    ("error-count", boxed(state.error_count() as u64)),
+    (
+      "performance-degraded",
       boxed(state.performance_degraded().unwrap_or_default().to_owned()),
-    );
-    if let Some(delay) = state.polling_delay() {
-      status.insert(
-        "polling-delay-ms".to_owned(),
-        boxed(delay.as_millis() as u64),
-      );
+    ),
+  ]);
+  if let Some(log) = state.latest_cpu_log() {
+    status.insert("cpu-usage".into(), boxed(log.usage * 100.0));
+    if let Some(temperature) = log.temperature {
+      status.insert("cpu-temperature".into(), boxed(temperature));
     }
-    if let Some(error) = state.latest_error() {
-      status.insert("latest-error".to_owned(), boxed(error.to_owned()));
-    }
-    status
   }
-
-  async fn get_cpu_policies(&self) -> Result<Vec<PolicyRow>, MethodErr> {
-    let policies = self.state.read().await.cpu_policies();
-    check_snapshot_bound(policies.len())?;
-    Ok(
-      policies
-        .into_iter()
-        .map(|policy| {
-          (
-            policy.name.clone(),
-            policy.path.display().to_string(),
-            policy.related_cpus.clone(),
-            policy.driver.clone().unwrap_or_default(),
-          )
-        })
-        .collect(),
-    )
+  if let Some(delay) = state.polling_delay() {
+    status.insert("polling-delay-ms".into(), boxed(delay.as_millis() as u64));
   }
-
-  async fn get_applied_rules(&self) -> Result<Vec<String>, MethodErr> {
-    let rules = self.state.read().await.last_applied_rules();
-    check_snapshot_bound(rules.len())?;
-    Ok(rules)
+  if let Some(error) = state.latest_error() {
+    status.insert("latest-error".into(), boxed(error.to_owned()));
   }
+  Ok(status)
+}
 
-  async fn get_rules(&self) -> Result<Vec<(String, u16)>, MethodErr> {
-    let state = self.state.read().await;
-    check_snapshot_bound(state.rule_metadata().len())?;
-    Ok(state.rule_metadata().to_vec())
-  }
-
-  async fn get_cpu_capabilities(&self) -> Result<Vec<PropMap>, MethodErr> {
-    let cpus = self.state.read().await.cpu_capabilities();
-    check_snapshot_bound(cpus.len())?;
-    Ok(
-      cpus
-        .into_iter()
-        .map(|cpu| {
-          let mut values = prop_map([
-            ("cpu", boxed(cpu.number)),
-            ("policy", boxed(cpu.policy.unwrap_or_default())),
-            ("frequency-control", boxed(cpu.frequency_control)),
-            ("governors", boxed(cpu.governors)),
-            ("epp-values", boxed(cpu.epps)),
-            ("epb-values", boxed(cpu.epbs)),
-          ]);
-          if let Some(minimum) = cpu.minimum_khz {
-            values.insert("min-khz".into(), boxed(minimum));
-          }
-          if let Some(maximum) = cpu.maximum_khz {
-            values.insert("max-khz".into(), boxed(maximum));
-          }
-          values
-        })
-        .collect(),
-    )
-  }
-
-  async fn get_boost_capabilities(&self) -> PropMap {
-    let state = self.state.read().await;
-    let Some(boost) = state.boost_capabilities() else {
-      return PropMap::new();
-    };
-    let paths: Vec<_> = boost
-      .paths
-      .iter()
-      .map(|path| path.display().to_string())
-      .collect();
-    prop_map([
-      (
-        "scope",
-        boxed(if boost.global { "global" } else { "policy" }.to_owned()),
-      ),
-      ("control-paths", boxed(paths)),
-      ("inverted", boxed(boost.inverted)),
-    ])
-  }
-
-  async fn get_recent_errors(&self) -> Vec<String> {
-    self.state.read().await.recent_errors()
-  }
-
-  async fn get_applied_settings(&self) -> Result<Vec<SettingRow>, MethodErr> {
-    let state = self.state.read().await;
-    let settings = state.applied_settings();
-    check_snapshot_bound(settings.len())?;
-    Ok(settings.into_iter().map(setting_row).collect())
-  }
-
-  async fn get_applied_setting_details(
-    &self,
-  ) -> Result<Vec<PropMap>, MethodErr> {
-    let state = self.state.read().await;
-    let settings = state.applied_settings();
-    check_snapshot_bound(settings.len())?;
-    Ok(
-      settings
-        .into_iter()
-        .map(|mut setting| {
-          let cpus = state.setting_cpus(&setting.path);
-          let rule = setting.rule.take();
-          let (path, requested, observed, verification) = setting_row(setting);
-          let mut detail = prop_map([
-            ("path", boxed(path)),
-            ("requested", boxed(requested)),
-            ("observed", boxed(observed)),
-            ("verification", boxed(verification)),
-          ]);
-          if let Some(rule) = rule {
-            detail.insert("rule".into(), boxed(rule.name));
-            detail.insert("priority".into(), boxed(rule.priority));
-          }
-          if !cpus.is_empty() {
-            detail.insert("cpus".into(), boxed(cpus));
-          }
-          detail
-        })
-        .collect(),
-    )
-  }
-
-  async fn get_device_capabilities(&self) -> Result<Vec<PropMap>, MethodErr> {
-    let devices = self.state.read().await.device_capabilities().to_vec();
-    check_snapshot_bound(devices.len())?;
-    Ok(
-      devices
-        .into_iter()
-        .map(|device| {
-          prop_map([
-            ("subsystem", boxed(device.subsystem)),
-            ("name", boxed(device.name)),
-            ("path", boxed(device.path.display().to_string())),
-            ("controls", boxed(device.controls)),
-            (
-              "available-values",
-              boxed(
-                device
-                  .available_values
-                  .into_iter()
-                  .collect::<HashMap<_, _>>(),
-              ),
-            ),
-          ])
-        })
-        .collect(),
-    )
-  }
-
-  async fn get_polling_diagnostics(&self) -> PropMap {
-    let diagnostics = self.state.read().await.polling_diagnostics().clone();
-    let metrics: Vec<PropMap> = diagnostics
-      .duration_metrics
+fn cpu_policies(state: &DaemonState) -> Result<Vec<PolicyRow>, MethodErr> {
+  let policies = state.cpu_policies();
+  check_snapshot_bound(policies.len())?;
+  Ok(
+    policies
       .into_iter()
-      .map(|metric| {
+      .map(|policy| {
+        (
+          policy.name.clone(),
+          policy.path.display().to_string(),
+          policy.related_cpus.clone(),
+          policy.driver.clone().unwrap_or_default(),
+        )
+      })
+      .collect(),
+  )
+}
+
+fn cpu_capabilities(state: &DaemonState) -> Result<Vec<PropMap>, MethodErr> {
+  let cpus = state.cpu_capabilities();
+  check_snapshot_bound(cpus.len())?;
+  Ok(
+    cpus
+      .into_iter()
+      .map(|cpu| {
         let mut values = prop_map([
-          ("metric", boxed(metric.metric)),
-          ("rule", boxed(metric.rule)),
-          ("priority", boxed(metric.priority)),
-          ("required-samples", boxed(metric.required_samples as u64)),
-          ("sample-count", boxed(metric.sample_count as u64)),
-          ("available", boxed(metric.available)),
+          ("cpu", boxed(cpu.number)),
+          ("policy", boxed(cpu.policy.unwrap_or_default())),
+          ("frequency-control", boxed(cpu.frequency_control)),
+          ("governors", boxed(cpu.governors)),
+          ("epp-values", boxed(cpu.epps)),
+          ("epb-values", boxed(cpu.epbs)),
         ]);
-        if let Some(window) = metric.window_seconds {
-          values.insert("window-seconds".into(), boxed(window));
+        if let Some(minimum) = cpu.minimum_khz {
+          values.insert("min-khz".into(), boxed(minimum));
+        }
+        if let Some(maximum) = cpu.maximum_khz {
+          values.insert("max-khz".into(), boxed(maximum));
         }
         values
       })
-      .collect();
-    prop_map([
-      (
-        "base-interval-seconds",
-        boxed(diagnostics.base_interval_seconds),
-      ),
-      (
-        "current-interval-seconds",
-        boxed(diagnostics.current_interval_seconds),
-      ),
-      (
-        "next-interval-seconds",
-        boxed(diagnostics.next_interval_seconds),
-      ),
-      ("idle-factor", boxed(diagnostics.idle_factor)),
-      ("volatility-factor", boxed(diagnostics.volatility_factor)),
-      (
-        "requested-delay-seconds",
-        boxed(diagnostics.requested_delay_seconds),
-      ),
-      (
-        "smoothed-delay-seconds",
-        boxed(diagnostics.smoothed_delay_seconds),
-      ),
-      (
-        "clamped-delay-seconds",
-        boxed(diagnostics.clamped_delay_seconds),
-      ),
-      (
-        "evaluation-elapsed-seconds",
-        boxed(diagnostics.evaluation_elapsed_seconds),
-      ),
-      (
-        "cpu-sample-count",
-        boxed(diagnostics.cpu_sample_count as u64),
-      ),
-      (
-        "temperature-sample-count",
-        boxed(diagnostics.temperature_sample_count as u64),
-      ),
-      (
-        "power-sample-count",
-        boxed(diagnostics.power_sample_count as u64),
-      ),
-      (
-        "cpu-usage-volatility-available",
-        boxed(diagnostics.cpu_usage_volatility_available),
-      ),
-      (
-        "cpu-temperature-volatility-available",
-        boxed(diagnostics.cpu_temperature_volatility_available),
-      ),
-      (
-        "power-discharge-rate-available",
-        boxed(diagnostics.power_discharge_rate_available),
-      ),
-      (
-        "volatility-required-samples",
-        boxed(diagnostics.volatility_required_samples as u64),
-      ),
-      (
-        "power-discharge-required-samples",
-        boxed(diagnostics.power_discharge_required_samples as u64),
-      ),
-      ("duration-metrics", boxed(metrics)),
-      (
-        "duration-metrics-omitted",
-        boxed(diagnostics.duration_metrics_omitted as u64),
-      ),
-    ])
-  }
+      .collect(),
+  )
+}
 
-  async fn get_config(&self) -> Result<String, MethodErr> {
-    let state = self.state.read().await;
-    if state.config().len() > MAX_CONFIG_BYTES {
-      return Err(limits("active configuration exceeds 1 MiB"));
-    }
-    Ok(state.config().to_owned())
-  }
+fn boost_capabilities(state: &DaemonState) -> Result<PropMap, MethodErr> {
+  let Some(boost) = state.boost_capabilities() else {
+    return Ok(PropMap::new());
+  };
+  let paths: Vec<_> = boost
+    .paths
+    .iter()
+    .map(|path| path.display().to_string())
+    .collect();
+  Ok(prop_map([
+    (
+      "scope",
+      boxed(if boost.global { "global" } else { "policy" }.to_owned()),
+    ),
+    ("control-paths", boxed(paths)),
+    ("inverted", boxed(boost.inverted)),
+  ]))
+}
+
+fn applied_setting_details(
+  state: &DaemonState,
+) -> Result<Vec<PropMap>, MethodErr> {
+  let settings = state.applied_settings();
+  check_snapshot_bound(settings.len())?;
+  Ok(
+    settings
+      .into_iter()
+      .map(|mut setting| {
+        let cpus = state.setting_cpus(&setting.path);
+        let rule = setting.rule.take();
+        let (path, requested, observed, verification) = setting_row(setting);
+        let mut detail = prop_map([
+          ("path", boxed(path)),
+          ("requested", boxed(requested)),
+          ("observed", boxed(observed)),
+          ("verification", boxed(verification)),
+        ]);
+        if let Some(rule) = rule {
+          detail.insert("rule".into(), boxed(rule.name));
+          detail.insert("priority".into(), boxed(rule.priority));
+        }
+        if !cpus.is_empty() {
+          detail.insert("cpus".into(), boxed(cpus));
+        }
+        detail
+      })
+      .collect(),
+  )
+}
+
+fn device_capabilities(state: &DaemonState) -> Result<Vec<PropMap>, MethodErr> {
+  let devices = state.device_capabilities();
+  check_snapshot_bound(devices.len())?;
+  Ok(
+    devices
+      .iter()
+      .cloned()
+      .map(|device| {
+        prop_map([
+          ("subsystem", boxed(device.subsystem)),
+          ("name", boxed(device.name)),
+          ("path", boxed(device.path.display().to_string())),
+          ("controls", boxed(device.controls)),
+          (
+            "available-values",
+            boxed(
+              device
+                .available_values
+                .into_iter()
+                .collect::<HashMap<_, _>>(),
+            ),
+          ),
+        ])
+      })
+      .collect(),
+  )
+}
+
+fn polling_diagnostics(state: &DaemonState) -> Result<PropMap, MethodErr> {
+  let diagnostics = state.polling_diagnostics().clone();
+  let metrics: Vec<PropMap> = diagnostics
+    .duration_metrics
+    .into_iter()
+    .map(|metric| {
+      let mut values = prop_map([
+        ("metric", boxed(metric.metric)),
+        ("rule", boxed(metric.rule)),
+        ("priority", boxed(metric.priority)),
+        ("required-samples", boxed(metric.required_samples as u64)),
+        ("sample-count", boxed(metric.sample_count as u64)),
+        ("available", boxed(metric.available)),
+      ]);
+      if let Some(window) = metric.window_seconds {
+        values.insert("window-seconds".into(), boxed(window));
+      }
+      values
+    })
+    .collect();
+  Ok(prop_map([
+    (
+      "base-interval-seconds",
+      boxed(diagnostics.base_interval_seconds),
+    ),
+    (
+      "current-interval-seconds",
+      boxed(diagnostics.current_interval_seconds),
+    ),
+    (
+      "next-interval-seconds",
+      boxed(diagnostics.next_interval_seconds),
+    ),
+    ("idle-factor", boxed(diagnostics.idle_factor)),
+    ("volatility-factor", boxed(diagnostics.volatility_factor)),
+    (
+      "requested-delay-seconds",
+      boxed(diagnostics.requested_delay_seconds),
+    ),
+    (
+      "smoothed-delay-seconds",
+      boxed(diagnostics.smoothed_delay_seconds),
+    ),
+    (
+      "clamped-delay-seconds",
+      boxed(diagnostics.clamped_delay_seconds),
+    ),
+    (
+      "evaluation-elapsed-seconds",
+      boxed(diagnostics.evaluation_elapsed_seconds),
+    ),
+    (
+      "cpu-sample-count",
+      boxed(diagnostics.cpu_sample_count as u64),
+    ),
+    (
+      "temperature-sample-count",
+      boxed(diagnostics.temperature_sample_count as u64),
+    ),
+    (
+      "power-sample-count",
+      boxed(diagnostics.power_sample_count as u64),
+    ),
+    (
+      "cpu-usage-volatility-available",
+      boxed(diagnostics.cpu_usage_volatility_available),
+    ),
+    (
+      "cpu-temperature-volatility-available",
+      boxed(diagnostics.cpu_temperature_volatility_available),
+    ),
+    (
+      "power-discharge-rate-available",
+      boxed(diagnostics.power_discharge_rate_available),
+    ),
+    (
+      "volatility-required-samples",
+      boxed(diagnostics.volatility_required_samples as u64),
+    ),
+    (
+      "power-discharge-required-samples",
+      boxed(diagnostics.power_discharge_required_samples as u64),
+    ),
+    ("duration-metrics", boxed(metrics)),
+    (
+      "duration-metrics-omitted",
+      boxed(diagnostics.duration_metrics_omitted as u64),
+    ),
+  ]))
 }
 
 pub(crate) fn register(
@@ -474,8 +443,7 @@ pub(crate) fn register(
       move |mut context, crossroads, (): ()| {
         let data = data(crossroads, context.path());
         let connection = connection.clone();
-        let caller = Caller::from_message(context.message())
-          .map_err(|error| access_denied(error.to_string()));
+        let caller = caller_from_message(context.message());
         async move {
           let result = match caller {
             Ok(caller) => data.reload(connection, caller).await,
@@ -504,22 +472,17 @@ pub(crate) fn register(
 
     property_const(builder, "Version", env!("CARGO_PKG_VERSION").to_owned());
     property_const(builder, "InterfaceVersion", 1_u32);
-    property_from_state(builder, "RuleCount", |state| {
-      state.rule_count() as u32
+    property_from_state(builder, "RuleCount", |s| s.rule_count() as u32);
+    property_from_state(builder, "CpuCount", |s| s.cpu_count() as u32);
+    property_from_state(builder, "ErrorCount", |s| s.error_count() as u32);
+    property_from_state(builder, "PerformanceDegraded", |s| {
+      s.performance_degraded().unwrap_or_default().to_owned()
     });
-    property_from_state(builder, "CpuCount", |state| state.cpu_count() as u32);
-    property_from_state(builder, "ErrorCount", |state| {
-      state.error_count() as u32
+    property_from_state(builder, "LatestError", |s| {
+      s.latest_error().unwrap_or_default().to_owned()
     });
-    property_from_state(builder, "PerformanceDegraded", |state| {
-      state.performance_degraded().unwrap_or_default().to_owned()
-    });
-    property_from_state(builder, "LatestError", |state| {
-      state.latest_error().unwrap_or_default().to_owned()
-    });
-    property_from_state(builder, "DegradedConditions", |state| {
-      state
-        .degraded_conditions()
+    property_from_state(builder, "DegradedConditions", |s| {
+      s.degraded_conditions()
         .iter()
         .map(|condition| {
           prop_map([
@@ -530,51 +493,50 @@ pub(crate) fn register(
         .collect::<Vec<_>>()
     });
 
-    method0(builder, "GetStatus", ("status",), |data| {
-      async move { Ok((data.get_status().await,)) }
+    state_method(builder, "GetStatus", "status", status_map);
+    state_method(builder, "GetCpuPolicies", "policies", cpu_policies);
+    state_method(builder, "GetAppliedRules", "rules", |state| {
+      let rules = state.last_applied_rules();
+      check_snapshot_bound(rules.len())?;
+      Ok(rules)
     });
-    method0(builder, "GetCpuPolicies", ("policies",), |data| {
-      async move { data.get_cpu_policies().await.map(|value| (value,)) }
+    state_method(builder, "GetRules", "rules", |state| {
+      check_snapshot_bound(state.rule_metadata().len())?;
+      Ok(state.rule_metadata().to_vec())
     });
-
-    method0(builder, "GetAppliedRules", ("rules",), |data| {
-      async move { data.get_applied_rules().await.map(|value| (value,)) }
+    state_method(builder, "GetCpuCapabilities", "cpus", cpu_capabilities);
+    state_method(builder, "GetBoostCapabilities", "boost", boost_capabilities);
+    state_method(builder, "GetRecentErrors", "errors", |state| {
+      Ok(state.recent_errors())
     });
-    method0(builder, "GetRules", ("rules",), |data| {
-      async move { data.get_rules().await.map(|value| (value,)) }
+    state_method(builder, "GetAppliedSettings", "settings", |state| {
+      let settings = state.applied_settings();
+      check_snapshot_bound(settings.len())?;
+      Ok(settings.into_iter().map(setting_row).collect::<Vec<_>>())
     });
-
-    method0(builder, "GetCpuCapabilities", ("cpus",), |data| {
-      async move { data.get_cpu_capabilities().await.map(|value| (value,)) }
-    });
-    method0(builder, "GetBoostCapabilities", ("boost",), |data| {
-      async move { Ok((data.get_boost_capabilities().await,)) }
-    });
-
-    method0(builder, "GetRecentErrors", ("errors",), |data| {
-      async move { Ok((data.get_recent_errors().await,)) }
-    });
-
-    method0(builder, "GetAppliedSettings", ("settings",), |data| {
-      async move { data.get_applied_settings().await.map(|value| (value,)) }
-    });
-    method0(builder, "GetAppliedSettingDetails", ("settings",), |data| {
-      async move {
-        data
-          .get_applied_setting_details()
-          .await
-          .map(|value| (value,))
+    state_method(
+      builder,
+      "GetAppliedSettingDetails",
+      "settings",
+      applied_setting_details,
+    );
+    state_method(
+      builder,
+      "GetDeviceCapabilities",
+      "devices",
+      device_capabilities,
+    );
+    state_method(
+      builder,
+      "GetPollingDiagnostics",
+      "diagnostics",
+      polling_diagnostics,
+    );
+    state_method(builder, "GetConfig", "config", |state| {
+      if state.config().len() > MAX_CONFIG_BYTES {
+        return Err(limits("active configuration exceeds 1 MiB"));
       }
-    });
-
-    method0(builder, "GetDeviceCapabilities", ("devices",), |data| {
-      async move { data.get_device_capabilities().await.map(|value| (value,)) }
-    });
-    method0(builder, "GetPollingDiagnostics", ("diagnostics",), |data| {
-      async move { Ok((data.get_polling_diagnostics().await,)) }
-    });
-    method0(builder, "GetConfig", ("config",), |data| {
-      async move { data.get_config().await.map(|value| (value,)) }
+      Ok(state.config().to_owned())
     });
 
     builder.signal::<(), _>("AppliedRulesChanged", ());
@@ -594,31 +556,31 @@ fn data(
   crossroads.data_mut::<WattInterface>(path).unwrap().clone()
 }
 
-fn method0<OA, N, F, Fut>(
-  builder: &mut dbus_crossroads::IfaceBuilder<WattInterface>,
+fn state_method<T, N>(
+  builder: &mut IfaceBuilder<WattInterface>,
   name: N,
-  output_args: OA::strs,
-  mut call: F,
+  output: &'static str,
+  call: fn(&DaemonState) -> Result<T, MethodErr>,
 ) where
-  OA: ArgAll + AppendAll + 'static,
+  T: Arg + Append + Send + 'static,
   N: Into<Member<'static>>,
-  F: FnMut(WattInterface) -> Fut + Send + 'static,
-  Fut: Future<Output = Result<OA, MethodErr>> + Send + 'static,
 {
   builder.method_with_cr_async(
     name,
     (),
-    output_args,
+    (output,),
     move |mut context, cr, (): ()| {
-      let data = data(cr, context.path());
-      let future = call(data);
-      async move { context.reply(future.await) }
+      let state = data(cr, context.path()).state;
+      async move {
+        let value = call(&*state.read().await).map(|value| (value,));
+        context.reply(value)
+      }
     },
   );
 }
 
 fn property_const<T>(
-  builder: &mut dbus_crossroads::IfaceBuilder<WattInterface>,
+  builder: &mut IfaceBuilder<WattInterface>,
   name: &str,
   value: T,
 ) where
@@ -630,48 +592,9 @@ fn property_const<T>(
     .emits_changed_const();
 }
 
-fn property_from_state<T>(
-  builder: &mut dbus_crossroads::IfaceBuilder<WattInterface>,
-  name: &str,
-  value: fn(&DaemonState) -> T,
-) where
-  T: Arg + Append + RefArg + Send + 'static,
-{
-  builder.property::<T, _>(name).get_async(
-    move |mut context, data: &mut WattInterface| {
-      let state = data.state.clone();
-      async move {
-        let state = state.read().await;
-        let value = value(&state);
-        context.reply(Ok(value))
-      }
-    },
-  );
-}
-
 fn check_snapshot_bound(rows: usize) -> Result<(), MethodErr> {
   if rows > MAX_SNAPSHOT_ROWS {
     return Err(limits(format!("snapshot exceeds {MAX_SNAPSHOT_ROWS} rows")));
   }
   Ok(())
-}
-
-fn failed(message: impl Into<String>) -> MethodErr {
-  ("org.freedesktop.DBus.Error.Failed", message.into()).into()
-}
-
-fn invalid_args(message: impl Into<String>) -> MethodErr {
-  ("org.freedesktop.DBus.Error.InvalidArgs", message.into()).into()
-}
-
-fn limits(message: impl Into<String>) -> MethodErr {
-  ("org.freedesktop.DBus.Error.LimitsExceeded", message.into()).into()
-}
-
-fn access_denied(message: impl Into<String>) -> MethodErr {
-  ("org.freedesktop.DBus.Error.AccessDenied", message.into()).into()
-}
-
-fn not_supported(message: impl Into<String>) -> MethodErr {
-  ("org.freedesktop.DBus.Error.NotSupported", message.into()).into()
 }
