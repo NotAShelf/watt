@@ -1,0 +1,98 @@
+---
+name: Bug Report
+description: Report a bug in Watt
+title: "<short description of the bug>"
+labels: ["bug"]
+
+body:
+  - type: checkboxes
+    attributes:
+      label: I have confirmed that this is a bug related to Watt
+      description: >-
+        If you are unsure whether this is a bug, a packaging issue, or a
+        configuration/hardware question that is not a bug in Watt, please open a
+        [discussion](https://github.com/NotAShelf/watt/discussions) instead.
+        Invalid bug reports may be closed without explanation.
+      options:
+        - required: true
+          label: >-
+            This is a bug, not a user error or support request. I understand
+            that my issue will be closed if it is not a bug in Watt.
+        - required: true
+          label: >-
+            I have checked the [issues tab](https://github.com/NotAShelf/watt/issues?q=is%3Aissue)
+            and confirmed that my issue has not yet been reported. I understand
+            that my issue will be closed if it is a duplicate.
+
+  - type: textarea
+    attributes:
+      label: Description
+      placeholder: Describe the issue here...
+      description: >-
+        Describe the issue in detail, including steps to reproduce. Include your
+        Watt configuration (if custom), relevant daemon logs (`watt -v`), and
+        output from `watt config status` / `watt config errors` when applicable.
+        Logs are preferred over screenshots.
+    validations:
+      required: true
+
+  - type: dropdown
+    attributes:
+      label: Installation Method
+      description: How was Watt installed?
+      options:
+        - NixOS module (from this flake)
+        - Nix package (flake / nixpkgs)
+        - Cargo / built from source
+        - Pre-built binary / distro package
+        - Other (please specify)
+    validations:
+      required: true
+
+  - type: textarea
+    attributes:
+      label: Installation Method (Other)
+      description: >-
+        If you selected "Other" above, please describe how you installed Watt.
+      placeholder: >-
+        I installed watt from...
+    validations:
+      required: false
+
+  - type: textarea
+    attributes:
+      label: Watt Version
+      description: "Which version of Watt are you running? (`watt --version`)"
+      placeholder: >-
+        For example, watt 1.4.0.
+    validations:
+      required: true
+
+  - type: textarea
+    attributes:
+      label: System Information
+      description: >-
+        Include your distro, kernel (`uname -a`), CPU model and scaling driver
+        (`/sys/devices/system/cpu/cpu0/cpufreq/scaling_driver`), and relevant
+        `watt config capabilities` output.
+      placeholder: |-
+        - distro:
+        - kernel:
+        - cpu:
+        - scaling driver:
+        - conflicting services (tlp, power-profiles-daemon, auto-cpufreq):
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: ai-disclosure
+    attributes:
+      label: AI Disclosure
+      description: >-
+        If you used an AI or LLM tool to write, diagnose, or generate any part
+        of this report, please disclose it in the description above.
+      options:
+        - required: true
+          label: >-
+            I have disclosed any AI/LLM usage in this issue (or no AI tools were
+            used).
