@@ -273,64 +273,54 @@ impl StatusSnapshot {
     connection: &Arc<SyncConnection>,
   ) -> Result<(), dbus::Error> {
     let current = Self::new(&*state.read().await);
-    if current.error_count != self.error_count {
-      ppd::properties_changed(
-        connection,
+    for (changed, path, interface, property) in [
+      (
+        current.error_count != self.error_count,
         watt::PATH,
         watt::INTERFACE,
         "ErrorCount",
-      )?;
-    }
-    if current.latest_error != self.latest_error {
-      ppd::properties_changed(
-        connection,
+      ),
+      (
+        current.latest_error != self.latest_error,
         watt::PATH,
         watt::INTERFACE,
         "LatestError",
-      )?;
-    }
-    if current.performance_degraded != self.performance_degraded {
-      ppd::properties_changed(
-        connection,
+      ),
+      (
+        current.performance_degraded != self.performance_degraded,
         watt::PATH,
         watt::INTERFACE,
         "PerformanceDegraded",
-      )?;
-      ppd::properties_changed(
-        connection,
+      ),
+      (
+        current.performance_degraded != self.performance_degraded,
         ppd::PATH,
         ppd::INTERFACE,
         "PerformanceDegraded",
-      )?;
-    }
-    if current.conditions != self.conditions {
-      ppd::properties_changed(
-        connection,
+      ),
+      (
+        current.conditions != self.conditions,
         watt::PATH,
         watt::INTERFACE,
         "DegradedConditions",
-      )?;
+      ),
+    ] {
+      if changed {
+        ppd::properties_changed(connection, path, interface, property)?;
+      }
     }
-    if current.settings != self.settings {
-      ppd::send_signal(
-        connection,
-        watt::PATH,
-        watt::INTERFACE,
-        "AppliedSettingsChanged",
-        (),
-      )?;
-    }
-    if current.cpus != self.cpus
-      || current.devices != self.devices
-      || current.boost != self.boost
-    {
-      ppd::send_signal(
-        connection,
-        watt::PATH,
-        watt::INTERFACE,
+    for (changed, signal) in [
+      (current.settings != self.settings, "AppliedSettingsChanged"),
+      (
+        current.cpus != self.cpus
+          || current.devices != self.devices
+          || current.boost != self.boost,
         "CapabilitiesChanged",
-        (),
-      )?;
+      ),
+    ] {
+      if changed {
+        ppd::send_signal(connection, watt::PATH, watt::INTERFACE, signal, ())?;
+      }
     }
     *self = current;
     Ok(())
