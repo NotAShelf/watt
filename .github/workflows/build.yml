@@ -6,29 +6,28 @@ on:
   pull_request:
     branches: [ main ]
 
+permissions:
+  contents: read
+
 jobs:
+  actions:
+    uses: manic-systems/workflows/.github/workflows/actions-lint.yml@02fcd089a850e25bc6eff55f74db80c12b54391e # v2
+
   test:
     name: Test
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache dependencies
-        uses: Swatinem/rust-cache@v2
-
-      - name: Install D-Bus test dependency
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y dbus-daemon
-
-      - name: Test default features
-        run: cargo test --locked --workspace
-
-      - name: Test all features
-        run: cargo test --locked --workspace --all-features
+    uses: manic-systems/workflows/.github/workflows/rust-checks.yml@02fcd089a850e25bc6eff55f74db80c12b54391e # v2
+    with:
+      os: ubuntu-latest
+      install-nix: false
+      flake-check: false
+      rust-toolchain: stable
+      setup-command: |
+        sudo apt-get update
+        sudo apt-get install -y dbus-daemon
+      test: true
+      test-command: |
+        cargo test --locked --workspace
+        cargo test --locked --workspace --all-features
 
   build:
     name: Build
@@ -46,15 +45,17 @@ jobs:
 
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: ${{ matrix.target }}
 
       - name: Cache dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Build
         run: cargo build --release --target ${{ matrix.target }}

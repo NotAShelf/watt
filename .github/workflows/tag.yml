@@ -7,25 +7,34 @@ on:
   push:
     branches: [ "main" ]
 
+permissions:
+  contents: read
+
 jobs:
   tag:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - uses: cachix/install-nix-action@master
+      - uses: cachix/install-nix-action@630ae543ea3a38a9a4166f03376c02c50f408342 # v31.11.0
         with:
           github_access_token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Read Version
-        run: |
-          echo -n "version=v" >> "$GITHUB_ENV"
-          nix run nixpkgs#fq -- -r ".package.version" Cargo.toml >> "$GITHUB_ENV"
-          cat "$GITHUB_ENV"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Create Tag
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          set -x
-          git tag $version
-          git push --tags || :
+          version=$(nix run nixpkgs#fq -- -r '.workspace.package.version' Cargo.toml)
+          test -n "$version"
+          ref="refs/tags/v$version"
+          if git ls-remote --exit-code --refs origin "$ref"; then
+            exit 0
+          else
+            test "$?" -eq 2 || exit 1
+          fi
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin "HEAD:$ref"

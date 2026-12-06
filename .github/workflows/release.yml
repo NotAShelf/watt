@@ -6,25 +6,28 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  GH_REPO: ${{ github.repository }}
 
 jobs:
   create-release:
     runs-on: ubuntu-latest
-    outputs:
-      upload_url: ${{ steps.create_release.outputs.upload_url }}
-      release_id: ${{ steps.create_release.outputs.id }}
+    permissions:
+      contents: write
     steps:
       - name: Create Release
-        id: create_release
-        uses: softprops/action-gh-release@v3.0.2
-        with:
-          draft: false
-          prerelease: false
-          generate_release_notes: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
 
   build-release:
     needs: create-release
+    permissions:
+      contents: write
     strategy:
       matrix:
         include:
@@ -39,15 +42,14 @@ jobs:
 
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: ${{ matrix.target }}
-
-      - name: Cache dependencies
-        uses: Swatinem/rust-cache@v2
 
       - name: Setup cross-compilation (Linux ARM64)
         if: matrix.cross && matrix.os == 'ubuntu-latest'
@@ -57,7 +59,7 @@ jobs:
 
       - name: Install cross
         if: matrix.cross
-        uses: taiki-e/install-action@v2.83.2
+        uses: taiki-e/install-action@43aecc8d72668fbcfe75c31400bc4f890f1c5853 # v2.83.2
         with:
           tool: cross
 
@@ -74,29 +76,21 @@ jobs:
           cp target/${{ matrix.target }}/release/watt ${{ matrix.name }}
 
       - name: Upload Release Asset
-        uses: softprops/action-gh-release@v3.0.2
-        with:
-          files: ${{ matrix.name }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET: ${{ matrix.name }}
+        run: gh release upload "$GITHUB_REF_NAME" "$ASSET" --clobber
 
   generate-checksums:
     needs: [create-release, build-release]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v7
-
-      - name: Download Assets
-        uses: robinraju/release-downloader@v1
-        with:
-          tag: ${{ github.ref_name }}
-          fileName: "watt-*"
-          out-file-path: "."
-
-      - name: Generate checksums
+      - name: Generate and upload checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          gh release download "$GITHUB_REF_NAME" --pattern 'watt-*'
           sha256sum watt-* > SHA256SUMS
-
-      - name: Upload Checksums
-        uses: softprops/action-gh-release@v3.0.2
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          files: SHA256SUMS
+          gh release upload "$GITHUB_REF_NAME" SHA256SUMS --clobber
