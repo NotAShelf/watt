@@ -19,8 +19,16 @@ jobs:
       - name: Cache dependencies
         uses: Swatinem/rust-cache@v2
 
-      - name: Run tests
-        run: cargo test --workspace --all-features
+      - name: Install D-Bus test dependency
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dbus-daemon
+
+      - name: Test default features
+        run: cargo test --locked --workspace
+
+      - name: Test all features
+        run: cargo test --locked --workspace --all-features
 
   build:
     name: Build
