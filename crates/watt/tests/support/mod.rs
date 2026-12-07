@@ -672,6 +672,9 @@ fn proxy(connection: &Connection, name: &'static str) -> ServiceProxy {
   let path = match name {
     "dev.notashelf.Watt" => "/dev/notashelf/Watt",
     "net.hadess.PowerProfiles" => "/net/hadess/PowerProfiles",
+    "org.freedesktop.UPower.PowerProfiles" => {
+      "/org/freedesktop/UPower/PowerProfiles"
+    },
     _ => unreachable!(),
   };
   ServiceProxy {
@@ -688,6 +691,10 @@ pub async fn native(connection: &Connection) -> ServiceProxy {
 
 pub async fn ppd(connection: &Connection) -> ServiceProxy {
   proxy(connection, "net.hadess.PowerProfiles")
+}
+
+pub async fn upower(connection: &Connection) -> ServiceProxy {
+  proxy(connection, "org.freedesktop.UPower.PowerProfiles")
 }
 
 pub fn rule(name: &str, actions: &str) -> String {
