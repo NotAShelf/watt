@@ -7,14 +7,12 @@ default-members = [ "crates/watt" ]
 description  = "Modern CPU frequency and power management utility for Linux"
 edition      = "2024"
 license      = "MPL-2.0"
-readme       = true
 repository   = "https://github.com/notashelf/watt"
 rust-version = "1.95"
 version      = "2.0.0-rc1"
 
 [workspace.dependencies]
 # Workspace components
-watt          = { path = "./crates/watt", version = "2.0.0-rc1" }
 watt-config   = { path = "./crates/config", version = "2.0.0-rc1" }
 watt-platform = { path = "./crates/platform", version = "2.0.0-rc1" }
 
