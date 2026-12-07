@@ -238,7 +238,8 @@ async fn owner_changed(
     released.len()
   );
   PowerProfilesInterface::new(state.clone())
-    .notify_holds_changed(connection, &released);
+    .notify_holds_changed(connection, &released)
+    .await;
   Ok(())
 }
 
@@ -293,12 +294,6 @@ impl StatusSnapshot {
         "PerformanceDegraded",
       ),
       (
-        current.performance_degraded != self.performance_degraded,
-        ppd::PATH,
-        ppd::INTERFACE,
-        "PerformanceDegraded",
-      ),
-      (
         current.conditions != self.conditions,
         watt::PATH,
         watt::INTERFACE,
@@ -308,6 +303,17 @@ impl StatusSnapshot {
       if changed {
         ppd::properties_changed(connection, path, interface, property)?;
       }
+    }
+    // With the value, as for the other profile properties (see
+    // PowerProfilesInterface::notify_holds_changed).
+    if current.performance_degraded != self.performance_degraded {
+      let degraded = current.performance_degraded.clone().unwrap_or_default();
+      ppd::properties_changed_with(
+        connection,
+        ppd::PATH,
+        ppd::INTERFACE,
+        ppd::prop_map([("PerformanceDegraded", ppd::boxed(degraded))]),
+      )?;
     }
     for (changed, signal) in [
       (current.settings != self.settings, "AppliedSettingsChanged"),
