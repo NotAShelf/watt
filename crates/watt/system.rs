@@ -45,6 +45,7 @@ use tokio::signal::unix::{
 use tokio::{
   signal,
   sync::{
+    Notify,
     RwLock,
     broadcast,
     mpsc,
@@ -1330,6 +1331,10 @@ pub struct DaemonState {
   duration_requirements: diagnostics::DurationRequirements,
   rule_metadata:         Vec<(String, u16)>,
   evaluation_count:      u64,
+  /// Woken when the effective profile changes, so the polling loop applies
+  /// it at once instead of at the next poll, up to
+  /// MAX_POLL_INTERVAL_SECONDS away. Desktop profile switchers expect that.
+  profile_changed:       Arc<Notify>,
 }
 
 impl DaemonState {
@@ -1399,6 +1404,24 @@ impl DaemonState {
     self.profile.get_effective_profile()
   }
 
+  pub(crate) fn profile_changed(&self) -> Arc<Notify> {
+    Arc::clone(&self.profile_changed)
+  }
+
+  /// Run a profile state change, then wake the polling loop if it changed
+  /// the effective profile.
+  fn change_profile<T>(
+    &mut self,
+    change: impl FnOnce(&mut profile::ProfileState) -> T,
+  ) -> T {
+    let before = self.profile.get_effective_profile();
+    let result = change(&mut self.profile);
+    if self.profile.get_effective_profile() != before {
+      self.profile_changed.notify_one();
+    }
+    result
+  }
+
   pub fn set_active_profile(
     &mut self,
     profile: profile::PowerProfile,
@@ -1407,7 +1430,7 @@ impl DaemonState {
       profile::ProfileState::save_profile(path, profile)
         .context("failed to persist active profile")?;
     }
-    Ok(self.profile.set_preference(profile))
+    Ok(self.change_profile(|state| state.set_preference(profile)))
   }
 
   pub fn profile_holds(&self) -> Vec<profile::ProfileHold> {
@@ -1420,7 +1443,7 @@ impl DaemonState {
     reason: String,
     application_id: String,
   ) -> u32 {
-    self.profile.add_hold(profile, reason, application_id)
+    self.change_profile(|state| state.add_hold(profile, reason, application_id))
   }
 
   pub(crate) fn begin_profile_owner_check(
@@ -1437,13 +1460,13 @@ impl DaemonState {
     reason: String,
     application_id: String,
   ) -> Option<u32> {
-    self
-      .profile
-      .add_checked_hold(check, profile, reason, application_id)
+    self.change_profile(|state| {
+      state.add_checked_hold(check, profile, reason, application_id)
+    })
   }
 
   pub fn release_profile_hold(&mut self, cookie: u32) -> misstep::Result<()> {
-    self.profile.release_hold(cookie)
+    self.change_profile(|state| state.release_hold(cookie))
   }
 
   pub fn release_profile_hold_for(
@@ -1451,15 +1474,15 @@ impl DaemonState {
     cookie: u32,
     owner: Option<&str>,
   ) -> Result<(), profile::ReleaseHoldError> {
-    self.profile.release_hold_for(cookie, owner)
+    self.change_profile(|state| state.release_hold_for(cookie, owner))
   }
 
   pub fn release_profile_owner(&mut self, owner: &str) -> Vec<u32> {
-    self.profile.release_owner(owner)
+    self.change_profile(|state| state.release_owner(owner))
   }
 
   pub fn release_bus_holds(&mut self) {
-    self.profile.release_bus_holds();
+    self.change_profile(profile::ProfileState::release_bus_holds);
   }
 
   pub fn rule_count(&self) -> usize {
@@ -1939,12 +1962,20 @@ enum DaemonEvent {
   Shutdown,
   Reload(Option<oneshot::Sender<misstep::Result<()>>>),
   Poll,
+  ProfileChanged,
 }
+
+/// How soon to poll again after applying a profile change. The first poll
+/// writes frequency limits before turbo, from limits read while turbo was in
+/// its previous state, so switching to performance from a profile that turned
+/// turbo off leaves the ceiling at the non-turbo maximum until the next poll.
+const PROFILE_FOLLOW_UP: Duration = Duration::from_secs(1);
 
 async fn next_daemon_event(
   shutdown: Pin<&mut impl Future<Output = misstep::Result<()>>>,
   reload: Pin<&mut impl Future<Output = misstep::Result<()>>>,
   reload_requests: &mut mpsc::Receiver<ReloadRequest>,
+  profile_changed: &Notify,
   delay: Duration,
 ) -> misstep::Result<DaemonEvent> {
   tokio::select! {
@@ -1961,6 +1992,7 @@ async fn next_daemon_event(
         DaemonEvent::Reload(Some(request.response))
       }))
     },
+    () = profile_changed.notified() => Ok(DaemonEvent::ProfileChanged),
     () = sleep(delay) => Ok(DaemonEvent::Poll),
   }
 }
@@ -2058,6 +2090,8 @@ async fn run_polling_loop(
   tokio::pin!(shutdown_signal);
   let mut reload_signal = ReloadSignal::new()?;
   let mut sleep_for = Duration::ZERO;
+  let profile_changed = state.read().await.profile_changed();
+  let mut follow_up = false;
 
   loop {
     let reload_wait = reload_signal.wait();
@@ -2066,6 +2100,7 @@ async fn run_polling_loop(
       shutdown_signal.as_mut(),
       reload_wait.as_mut(),
       &mut reload_rx,
+      &profile_changed,
       sleep_for,
     )
     .await?
@@ -2081,9 +2116,17 @@ async fn run_polling_loop(
         Some((result, response))
       },
       DaemonEvent::Poll => None,
+      DaemonEvent::ProfileChanged => {
+        follow_up = true;
+        None
+      },
     };
 
     sleep_for = polling.poll(&config, &state, &applied_rules_tx).await;
+    if follow_up {
+      follow_up = false;
+      sleep_for = sleep_for.min(PROFILE_FOLLOW_UP);
+    }
     if let Some((result, response)) = reload {
       publish_reload_result(&reload_results_tx, result, response);
     }

@@ -14,6 +14,16 @@ can be put in the "Changed" section or, if it's just to remove code or
 functionality, under the "Removed" section.
 -->
 
+## Unreleased
+
+### Changed
+
+- A change to the effective profile (setting it, or adding or releasing a
+  hold) is applied at once instead of at the next poll, which could be up to
+  30 seconds away, and is followed by one more poll a second later. The first
+  poll writes frequency limits before turbo, so after turbo is re-enabled the
+  ceiling would otherwise stay at the non-turbo maximum until the next poll.
+
 ## 2.0.0
 
 This release involves a grand architectural refactor that has been planned for

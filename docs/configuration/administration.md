@@ -266,7 +266,8 @@ not replayed.
 
 `net.hadess.PowerProfiles` follows power-profiles-daemon, so desktop profile
 switchers work unchanged. The profiles are `performance`, `balanced` and
-`power-saver`.
+`power-saver`. A change to the effective profile is applied at once rather than
+at the next poll.
 
 <!--markdownlint-disable MD013-->
 
