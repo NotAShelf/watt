@@ -198,7 +198,7 @@ impl fmt::Display for Cpu {
   }
 }
 
-fn write_verified(
+pub(crate) fn write_verified(
   path: impl AsRef<Path>,
   value: &str,
   setting: &str,

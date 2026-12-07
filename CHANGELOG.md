@@ -155,6 +155,7 @@ warnings.
   discovery keeps the devices that were found and their restoration records, and
   recovers when the device returns. Removed devices are retired without restore
   errors, and devices are tracked through alias renames.
+- `gpu.panel-power-savings` now works correctly.
 - CPU hotplug triggers a rescan, so new CPUs and policies receive the current
   settings.
 - Frequency bounds are validated as a pair and written in an order that never

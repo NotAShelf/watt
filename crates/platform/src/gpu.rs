@@ -16,12 +16,16 @@ use misstep::{
 };
 use yansi::Paint as _;
 
-use crate::fs;
+use crate::{
+  cpu,
+  fs,
+};
 
 #[derive(Debug, Clone)]
 pub struct Gpu {
   pub name:    String,
   pub path:    PathBuf,
+  panel_paths: Vec<PathBuf>,
   radeon_path: Option<PathBuf>,
 }
 
@@ -69,13 +73,45 @@ impl Gpu {
     }
     let path = fs::canonicalize(entry.path())?
       .with_context(|| format!("GPU {name:?} disappeared during discovery"))?;
+    let panel_paths = Self::scan_panel_power_savings(&path)?;
     let radeon_path = fs::canonicalize(path.join("device"))?
       .filter(|device| device.join("power_method").exists());
     Ok(Some(Self {
       name,
       path,
+      panel_paths,
       radeon_path,
     }))
+  }
+
+  /// amdgpu registers `panel_power_savings` on eDP connector devices, which
+  /// sysfs nests under the card as `cardN-eDP-M/amdgpu/`.
+  fn scan_panel_power_savings(card: &Path) -> misstep::Result<Vec<PathBuf>> {
+    const CONTROL: &str = "amdgpu/panel_power_savings";
+
+    let Some(entries) = fs::read_dir(card)? else {
+      return Ok(Vec::new());
+    };
+    // Connector directories are named after the card's own sysfs directory,
+    // not the `/sys/class/drm` entry the card was found through.
+    let prefix = format!(
+      "{}-",
+      card.file_name().unwrap_or_default().to_string_lossy()
+    );
+    let mut connectors = Vec::new();
+    for entry in entries {
+      let entry = entry.with_context(|| {
+        format!("failed to read connector entry of '{}'", card.display())
+      })?;
+      if entry.file_name().to_string_lossy().starts_with(&prefix) {
+        let control = entry.path().join(CONTROL);
+        if control.exists() {
+          connectors.push(control);
+        }
+      }
+    }
+    connectors.sort();
+    Ok(connectors)
   }
 
   pub fn control_roots(&self) -> impl Iterator<Item = &Path> {
@@ -86,8 +122,9 @@ impl Gpu {
     self.radeon_path.as_deref()
   }
 
-  fn panel_power_savings_path(path: &Path) -> PathBuf {
-    path.join("amdgpu/panel_power_savings")
+  /// Panel power savings controls, one per eDP panel driven by this card.
+  pub fn panel_power_savings_paths(&self) -> &[PathBuf] {
+    &self.panel_paths
   }
 
   pub fn set_panel_power_savings(&self, value: u8) -> misstep::Result<()> {
@@ -95,14 +132,29 @@ impl Gpu {
       bail!("GPU panel power savings must be between 0 and 4, got {value}");
     }
 
-    let path = Self::panel_power_savings_path(&self.path);
-    if !path.exists() {
+    if self.panel_paths.is_empty() {
       log::debug!("{self} does not support AMDGPU panel power savings");
       return Ok(());
     }
 
-    fs::write(path, &value.to_string())
-      .with_context(|| format!("failed to set panel power savings for {self}"))
+    // The kernel rejects the write while a compositor controls the panel's
+    // adaptive backlight, which must not keep the other panels from being set.
+    let failures: Vec<_> = self
+      .panel_paths
+      .iter()
+      .filter_map(|path| {
+        cpu::write_verified(path, &value.to_string(), "panel power savings")
+          .err()
+      })
+      .map(|error| format!("{error}"))
+      .collect();
+    if !failures.is_empty() {
+      bail!(
+        "failed to set panel power savings for {self}: {}",
+        failures.join("; ")
+      );
+    }
+    Ok(())
   }
 
   pub fn set_radeon_powersave(&self, value: &str) -> misstep::Result<()> {
