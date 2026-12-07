@@ -274,7 +274,8 @@ Both names follow power-profiles-daemon, so desktop profile switchers work
 unchanged. They share one state, and each change is signalled on both, with
 the new values in `PropertiesChanged` as power-profiles-daemon sends them. The
 profiles are `power-saver`, `balanced` and `performance`, listed in that order
-as power-profiles-daemon does.
+as power-profiles-daemon does. A change to the effective profile is applied at
+once rather than at the next poll.
 
 <!--markdownlint-disable MD013-->
 
