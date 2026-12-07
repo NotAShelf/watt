@@ -14,6 +14,43 @@ can be put in the "Changed" section or, if it's just to remove code or
 functionality, under the "Removed" section.
 -->
 
+## Unreleased
+
+### Added
+
+- The power-profiles-daemon interface is also served as
+  `org.freedesktop.UPower.PowerProfiles` at
+  `/org/freedesktop/UPower/PowerProfiles`, the only name KDE Plasma 6 and
+  `powerprofilesctl` 0.30 use, with change signals on both names. It gains the
+  `Version` property, and `Profiles` lists the profiles lowest power first, as
+  power-profiles-daemon does.
+- `is-equal` compares strings, and `leeway` is optional: without it numbers
+  must be equal exactly. Rules can now test `$power-profile-preference`, as in
+  `{ is-equal = "performance", value = "$power-profile-preference" }`.
+- The built-in configuration acts on the chosen profile: `power-saver-profile`
+  and `performance-profile`. Thermal protection outranks both, and critical
+  battery preservation outranks `performance`. `power-saver-profile` selects
+  the `powersave` governor only under a driver with energy-performance
+  preferences; elsewhere it keeps a scaling governor, since `powersave` would
+  pin every CPU at its minimum frequency.
+- Configuration verification warns when `is-equal` compares
+  `$power-profile-preference` with a string that is not a profile name.
+
+### Changed
+
+- A change to the effective profile (setting it, or adding or releasing a
+  hold) is applied at once instead of at the next poll, which could be up to
+  30 seconds away, and is followed by one more poll a second later. The first
+  poll writes frequency limits before turbo, so after turbo is re-enabled the
+  ceiling would otherwise stay at the non-turbo maximum until the next poll.
+
+### Fixed
+
+- Profile property changes on the power-profiles-daemon interface carry the
+  new values in `PropertiesChanged`, as power-profiles-daemon sends them,
+  instead of only invalidating the property. KDE's powerdevil reads only the
+  changed values, so it never saw a profile change it had not made itself.
+
 ## 2.0.0
 
 This release involves a grand architectural refactor that has been planned for

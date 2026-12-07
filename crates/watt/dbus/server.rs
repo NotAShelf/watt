@@ -174,13 +174,15 @@ async fn serve(
       tokio::spawn(future);
     }),
   )));
-  let ppd = ppd::register(&mut crossroads, connection.clone());
+  for (path, interface) in ppd::OBJECTS {
+    let token = ppd::register(&mut crossroads, connection.clone(), interface);
+    crossroads.insert(
+      path,
+      &[token],
+      PowerProfilesInterface::new(state.clone()),
+    );
+  }
   let watt = watt::register(&mut crossroads, connection.clone());
-  crossroads.insert(
-    ppd::PATH,
-    &[ppd],
-    PowerProfilesInterface::new(state.clone()),
-  );
   crossroads.insert(
     watt::PATH,
     &[watt],
@@ -200,7 +202,8 @@ async fn serve(
       true
     }),
   );
-  request_name(connection, "net.hadess.PowerProfiles").await?;
+  request_name(connection, ppd::INTERFACE).await?;
+  request_name(connection, ppd::UPOWER_INTERFACE).await?;
   request_name(connection, "dev.notashelf.Watt").await?;
   Ok(owner_changes)
 }
@@ -238,7 +241,8 @@ async fn owner_changed(
     released.len()
   );
   PowerProfilesInterface::new(state.clone())
-    .notify_holds_changed(connection, &released);
+    .notify_holds_changed(connection, &released)
+    .await;
   Ok(())
 }
 
@@ -293,12 +297,6 @@ impl StatusSnapshot {
         "PerformanceDegraded",
       ),
       (
-        current.performance_degraded != self.performance_degraded,
-        ppd::PATH,
-        ppd::INTERFACE,
-        "PerformanceDegraded",
-      ),
-      (
         current.conditions != self.conditions,
         watt::PATH,
         watt::INTERFACE,
@@ -307,6 +305,19 @@ impl StatusSnapshot {
     ] {
       if changed {
         ppd::properties_changed(connection, path, interface, property)?;
+      }
+    }
+    // With the value, as for the other profile properties (see
+    // PowerProfilesInterface::notify_holds_changed).
+    if current.performance_degraded != self.performance_degraded {
+      for (path, interface) in ppd::OBJECTS {
+        let degraded = current.performance_degraded.clone().unwrap_or_default();
+        ppd::properties_changed_with(
+          connection,
+          path,
+          interface,
+          ppd::prop_map([("PerformanceDegraded", ppd::boxed(degraded))]),
+        )?;
       }
     }
     for (changed, signal) in [

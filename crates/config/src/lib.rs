@@ -17,7 +17,9 @@ mod eval;
 mod rule;
 pub use rule::EvaluatedRule;
 
+#[cfg(test)] mod default_rules_tests;
 #[cfg(test)] mod eval_tests;
+#[cfg(test)] mod is_equal_tests;
 #[cfg(test)] mod test_support;
 
 #[cfg(feature = "metrics")] use std::net::IpAddr;
@@ -1235,7 +1237,11 @@ pub enum Expression {
     a:      Box<Expression>,
     #[serde(rename = "is-equal")]
     b:      Box<Expression>,
-    leeway: Box<Expression>,
+    /// Numbers only: match when `value` is strictly within this distance of
+    /// `is-equal`. Without it, numbers must be equal exactly and strings
+    /// compare by content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    leeway: Option<Box<Expression>>,
   },
 }
 
