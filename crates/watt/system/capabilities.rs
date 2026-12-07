@@ -140,11 +140,14 @@ fn devices(system: &System, result: &mut Vec<DeviceCapabilities>) {
     }
   }
   for gpu in &system.gpus {
-    result.push(device("gpu", &gpu.name, &gpu.path, &[(
-      "panel-power-savings",
-      "amdgpu/panel_power_savings",
-    )]));
-    for root in gpu.control_roots().skip(1) {
+    for panel in gpu.panel_power_savings_paths() {
+      let root = panel.parent().and_then(Path::parent).unwrap_or(&gpu.path);
+      result.push(device("gpu", &gpu.name, root, &[(
+        "panel-power-savings",
+        "amdgpu/panel_power_savings",
+      )]));
+    }
+    if let Some(root) = gpu.radeon_control_root() {
       result.push(device("gpu", &gpu.name, root, &[(
         "radeon-powersave",
         "power_method",

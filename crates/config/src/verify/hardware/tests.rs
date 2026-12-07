@@ -725,7 +725,7 @@ fn disk_requested_controls_respect_selection_and_optional_reads() {
 #[test]
 fn gpu_requested_controls_respect_selection_and_optional_reads() {
   let fixture = hardware_fixture();
-  let panel = "/sys/class/drm/card0/amdgpu/panel_power_savings";
+  let panel = "/sys/class/drm/card0/card0-eDP-1/amdgpu/panel_power_savings";
   fixture.write("/sys/class/drm/card0/device/power_method", "profile");
   fixture.write("/sys/class/drm/card0/device/power_profile", "auto");
   for selector in ["", "gpu.for=['card0']\n"] {

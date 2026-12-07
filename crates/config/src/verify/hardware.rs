@@ -647,14 +647,28 @@ fn verify_gpu_controls(
   gpu: &Gpu,
   diagnostics: &mut Vec<Diagnostic>,
 ) {
-  verify_control(
-    rule,
-    "gpu.panel-power-savings",
-    &gpu.name,
-    gpu.path.join("amdgpu/panel_power_savings"),
-    &rule.gpu.panel_power_savings,
-    diagnostics,
-  );
+  let panels = gpu.panel_power_savings_paths();
+  if panels.is_empty() && active_action(&rule.gpu.panel_power_savings).is_some()
+  {
+    diagnostics.push(Diagnostic::warning(
+      rule,
+      "gpu.panel-power-savings",
+      format!(
+        "GPU {:?}: control is unavailable on its eDP connectors",
+        gpu.name
+      ),
+    ));
+  }
+  for path in panels {
+    verify_control(
+      rule,
+      "gpu.panel-power-savings",
+      &gpu.name,
+      path,
+      &rule.gpu.panel_power_savings,
+      diagnostics,
+    );
+  }
   let Some(expression) = active_action(&rule.gpu.radeon_powersave) else {
     return;
   };

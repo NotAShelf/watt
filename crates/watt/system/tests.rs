@@ -489,8 +489,8 @@ fn failed_profile_persistence_preserves_preference_and_holds() {
 #[test]
 fn renamed_gpu_and_uncore_aliases_keep_restoration_ownership() {
   let fixture = SystemFixture::new();
-  let gpu = fixture.path("/sys/devices/gpu");
-  let panel = gpu.join("amdgpu/panel_power_savings");
+  let gpu = fixture.path("/sys/devices/drm/card0");
+  let panel = gpu.join("card0-eDP-1/amdgpu/panel_power_savings");
   fixture.write(&panel, "0");
   let uncore = fixture.path("/sys/devices/uncore");
   for (name, value) in [
