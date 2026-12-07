@@ -24,6 +24,11 @@ functionality, under the "Removed" section.
   `powerprofilesctl` 0.30 use, with change signals on both names. It gains the
   `Version` property, and `Profiles` lists the profiles lowest power first, as
   power-profiles-daemon does.
+- `is-equal` compares strings, and `leeway` is optional: without it numbers
+  must be equal exactly. Rules can now test `$power-profile-preference`, as in
+  `{ is-equal = "performance", value = "$power-profile-preference" }`.
+- Configuration verification warns when `is-equal` compares
+  `$power-profile-preference` with a string that is not a profile name.
 
 ### Fixed
 

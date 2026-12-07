@@ -61,7 +61,8 @@ System state expressions:
   batteries.
 - `"?frequency-available"`
 - `"?turbo-available"`
-- `"$power-profile-preference"`
+- `"$power-profile-preference"`: the effective profile, `performance`,
+  `balanced` or `power-saver`, as chosen over D-Bus and adjusted by holds.
 
 `cpu-usage-since` and `load-average-since` average the samples recorded within
 the requested duration: CPU utilization between polls, and the kernel's
@@ -111,7 +112,12 @@ Operators:
 
 - `{ is-less-than = 80.0, value = "$cpu-temperature" }`
 - `{ is-more-than = 0.8, value = { cpu-usage-since = "2sec" } }`
-- `{ is-equal = 12.0, value = "$hour-of-day", leeway = 0.5 }`
+- `{ is-equal = 12.0, value = "$hour-of-day", leeway = 0.5 }`: true when the
+  two numbers are strictly less than `leeway` apart. Without `leeway`, two
+  numbers must be equal exactly and two strings must match, as in
+  `{ is-equal = "performance", value = "$power-profile-preference" }`.
+  Comparing a number with a string, or giving `leeway` for strings, is an
+  error.
 - `{ value = "$cpu-temperature", minus = 50.0 }`
 - `{ value = "$cpu-frequency-maximum", multiply = 0.65 }`
 - `{ value = 10.0, plus = 5.0 }`
