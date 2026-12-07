@@ -45,6 +45,16 @@ use crate::{
 
 pub(crate) const PATH: &str = "/net/hadess/PowerProfiles";
 pub(crate) const INTERFACE: &str = "net.hadess.PowerProfiles";
+/// power-profiles-daemon has served the same interface under this name since
+/// 0.20, and current clients (KDE Plasma 6's battery applet and powerdevil,
+/// powerprofilesctl 0.30) talk only to it. Watt serves both names from the
+/// same state and emits every change signal on both.
+pub(crate) const UPOWER_PATH: &str = "/org/freedesktop/UPower/PowerProfiles";
+pub(crate) const UPOWER_INTERFACE: &str =
+  "org.freedesktop.UPower.PowerProfiles";
+/// Every (path, interface) the power-profiles-daemon API is served at.
+pub(crate) const OBJECTS: [(&str, &str); 2] =
+  [(PATH, INTERFACE), (UPOWER_PATH, UPOWER_INTERFACE)];
 const DRIVER_NAME: &str = "watt";
 
 #[derive(Clone)]
@@ -202,36 +212,40 @@ impl PowerProfilesInterface {
     Ok(())
   }
 
-  /// Signal a change to the profile or its holds. The new values travel in
-  /// the signal, as power-profiles-daemon sends them: KDE's powerdevil reads
-  /// only the changed values and ignores invalidated properties, so an
-  /// invalidation alone never reaches the desktop.
+  /// Signal a change to the profile or its holds on both names. The new values
+  /// travel in the signal, as power-profiles-daemon sends them: KDE's
+  /// powerdevil reads only the changed values and ignores invalidated
+  /// properties, so an invalidation alone never reaches the desktop.
   pub(crate) async fn notify_holds_changed(
     &self,
     connection: &Arc<SyncConnection>,
     released: &[u32],
   ) {
-    let changed = {
-      let state = self.state.read().await;
-      prop_map([
-        (
-          "ActiveProfile",
-          boxed(state.active_profile().as_str().to_owned()),
-        ),
-        ("ActiveProfileHolds", boxed(active_profile_holds(&state))),
-        ("PerformanceInhibited", boxed(performance_inhibited(&state))),
-      ])
-    };
-    if let Err(error) =
-      properties_changed_with(connection, PATH, INTERFACE, changed)
     {
-      log::warn!("failed to emit profile change signal: {error}");
+      let state = self.state.read().await;
+      for (path, interface) in OBJECTS {
+        let changed = prop_map([
+          (
+            "ActiveProfile",
+            boxed(state.active_profile().as_str().to_owned()),
+          ),
+          ("ActiveProfileHolds", boxed(active_profile_holds(&state))),
+          ("PerformanceInhibited", boxed(performance_inhibited(&state))),
+        ]);
+        if let Err(error) =
+          properties_changed_with(connection, path, interface, changed)
+        {
+          log::warn!("failed to emit profile change signal: {error}");
+        }
+      }
     }
     for &cookie in released {
-      if let Err(error) =
-        send_signal(connection, PATH, INTERFACE, "ProfileReleased", (cookie,))
-      {
-        log::warn!("failed to emit ProfileReleased signal: {error}");
+      for (path, interface) in OBJECTS {
+        if let Err(error) =
+          send_signal(connection, path, interface, "ProfileReleased", (cookie,))
+        {
+          log::warn!("failed to emit ProfileReleased signal: {error}");
+        }
       }
     }
   }
@@ -258,11 +272,13 @@ fn performance_inhibited(state: &DaemonState) -> String {
     .map_or_else(String::new, |hold| hold.reason.clone())
 }
 
+/// Register the interface under `interface`, one of the names in [`OBJECTS`].
 pub(crate) fn register(
   crossroads: &mut Crossroads,
   connection: Arc<SyncConnection>,
+  interface: &'static str,
 ) -> IfaceToken<PowerProfilesInterface> {
-  crossroads.register(INTERFACE, move |builder| {
+  crossroads.register(interface, move |builder| {
     builder
       .property::<String, _>("ActiveProfile")
       .get_async(|mut context, data: &mut PowerProfilesInterface| {
@@ -294,6 +310,12 @@ pub(crate) fn register(
     builder
       .property::<Vec<String>, _>("Actions")
       .get(|_, _: &mut PowerProfilesInterface| Ok(Vec::new()));
+    // power-profiles-daemon has it; `powerprofilesctl version` prints it.
+    builder.property::<String, _>("Version").get(
+      |_, _: &mut PowerProfilesInterface| {
+        Ok(env!("CARGO_PKG_VERSION").to_owned())
+      },
+    );
     property_from_state(builder, "PerformanceDegraded", |s| {
       s.performance_degraded().unwrap_or_default().to_owned()
     });
@@ -349,9 +371,12 @@ pub(crate) fn register(
   })
 }
 
+/// In power-profiles-daemon's order, lowest power first: clients rely on it
+/// (powerprofilesctl prints the list reversed, Omarchy's menu reverses that).
 fn profiles() -> Vec<PropMap> {
   PowerProfile::all()
     .iter()
+    .rev()
     .map(|profile| {
       prop_map([
         ("Profile", boxed(profile.as_str().to_owned())),
