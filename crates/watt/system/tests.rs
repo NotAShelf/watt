@@ -61,13 +61,78 @@ async fn closed_reload_channel_still_allows_polling() {
   let started = Instant::now();
   let event = timeout(
     Duration::from_secs(1),
-    next_daemon_event(shutdown.as_mut(), reload.as_mut(), &mut receiver, delay),
+    next_daemon_event(
+      shutdown.as_mut(),
+      reload.as_mut(),
+      &mut receiver,
+      &Notify::new(),
+      delay,
+    ),
   )
   .await
   .expect("closed reload channel must not stall polling")
   .expect("closed reload channel must not terminate tuning");
   assert!(matches!(event, DaemonEvent::Poll));
   assert!(started.elapsed() >= delay);
+}
+
+/// A profile picked in a desktop menu applies at once, not at the next poll.
+#[tokio::test]
+async fn profile_changes_wake_the_polling_loop() {
+  let (_sender, mut receiver) = mpsc::channel(1);
+  let shutdown = pending::<misstep::Result<()>>();
+  let reload = pending::<misstep::Result<()>>();
+  tokio::pin!(shutdown, reload);
+  let mut state = DaemonState::default();
+  let profile_changed = state.profile_changed();
+  let poll = Duration::from_secs(3600);
+
+  // Choosing the profile already in effect is no reason to poll.
+  state.set_active_profile(PowerProfile::Balanced).unwrap();
+  let event = timeout(
+    Duration::from_millis(50),
+    next_daemon_event(
+      shutdown.as_mut(),
+      reload.as_mut(),
+      &mut receiver,
+      &profile_changed,
+      poll,
+    ),
+  )
+  .await;
+  assert!(event.is_err(), "no profile change, no wakeup");
+
+  // The change happens before the loop waits again, as when a D-Bus call
+  // lands during a poll: the wakeup must not be lost.
+  state.set_active_profile(PowerProfile::Performance).unwrap();
+  let event = timeout(
+    Duration::from_secs(1),
+    next_daemon_event(
+      shutdown.as_mut(),
+      reload.as_mut(),
+      &mut receiver,
+      &profile_changed,
+      poll,
+    ),
+  )
+  .await
+  .expect("a profile change must wake the polling loop")
+  .unwrap();
+  assert!(matches!(event, DaemonEvent::ProfileChanged));
+
+  // Holds change the effective profile too.
+  let cookie = state.add_profile_hold(
+    PowerProfile::PowerSaver,
+    "test".to_owned(),
+    "watt-test".to_owned(),
+  );
+  timeout(Duration::from_secs(1), profile_changed.notified())
+    .await
+    .expect("a hold must wake the polling loop");
+  state.release_profile_hold(cookie).unwrap();
+  timeout(Duration::from_secs(1), profile_changed.notified())
+    .await
+    .expect("a released hold must wake the polling loop");
 }
 
 #[test]
