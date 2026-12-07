@@ -40,6 +40,8 @@ pub(super) trait Evaluator<'a> {
   fn list(values: Vec<Self::Value>) -> Self::Value;
   fn into_boolean(value: Self::Value) -> misstep::Result<bool>;
   fn into_number(value: Self::Value) -> misstep::Result<f64>;
+  /// `is-equal` without `leeway`: two numbers or two strings.
+  fn equal(a: Self::Value, b: Self::Value) -> misstep::Result<bool>;
   fn empty_extrema(name: &str) -> Evaluation<Self::Value>;
 
   fn list_fits(&self, _len: usize) -> bool {
@@ -87,11 +89,20 @@ pub(super) fn evaluate<'a, E: Evaluator<'a>>(
     Power { a, b } => E::number(finite(number!(a).powf(number!(b)))?),
     LessThan { a, b } => E::boolean(number!(a) < number!(b)),
     MoreThan { a, b } => E::boolean(number!(a) > number!(b)),
-    Equal { a, b, leeway } => {
+    Equal {
+      a,
+      b,
+      leeway: Some(leeway),
+    } => {
       let a = number!(a);
       let b = number!(b);
       let leeway = number!(leeway);
       E::boolean(a - leeway < b && b < a + leeway)
+    },
+    Equal { a, b, leeway: None } => {
+      let a = value!(evaluator.eval(a));
+      let b = value!(evaluator.eval(b));
+      E::boolean(E::equal(a, b)?)
     },
     Minimum { numbers } | Maximum { numbers } => {
       let minimum = matches!(expression, Minimum { .. });
@@ -196,6 +207,19 @@ impl<'a> Evaluator<'a> for &EvalState<'_, '_> {
 
   fn into_number(value: Expression) -> misstep::Result<f64> {
     value.try_into_number()
+  }
+
+  fn equal(a: Expression, b: Expression) -> misstep::Result<bool> {
+    match (a, b) {
+      (Expression::Number(a), Expression::Number(b)) => Ok(a == b),
+      (Expression::String(a), Expression::String(b)) => Ok(a == b),
+      (a, b) => {
+        bail!(
+          "is-equal compares two numbers or two strings, got '{a:?}' and \
+           '{b:?}'"
+        )
+      },
+    }
   }
 
   fn empty_extrema(name: &str) -> Evaluation<Expression> {

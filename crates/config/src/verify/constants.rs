@@ -155,6 +155,14 @@ impl<'a> Evaluator<'a> for Analyzer {
     }
   }
 
+  fn equal(a: Constant<'a>, b: Constant<'a>) -> misstep::Result<bool> {
+    match (a, b) {
+      (Constant::Number(a), Constant::Number(b)) => Ok(a == b),
+      (Constant::String(a), Constant::String(b)) => Ok(a == b),
+      _ => bail!("is-equal compares two numbers or two strings"),
+    }
+  }
+
   fn empty_extrema(_name: &str) -> Evaluation<Constant<'a>> {
     bail!("minimum/maximum requires at least one expression");
   }
