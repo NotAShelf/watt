@@ -63,6 +63,8 @@ System state expressions:
 - `"?turbo-available"`
 - `"$power-profile-preference"`: the effective profile, `performance`,
   `balanced` or `power-saver`, as chosen over D-Bus and adjusted by holds.
+  The built-in configuration acts on it with `power-saver-profile` and
+  `performance-profile`; `balanced` leaves the automatic rules in charge.
 
 `cpu-usage-since` and `load-average-since` average the samples recorded within
 the requested duration: CPU utilization between polls, and the kernel's

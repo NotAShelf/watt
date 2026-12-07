@@ -4,27 +4,17 @@ use std::collections::HashSet;
 
 use super::{
   DaemonConfig,
-  EvalState,
   Expression,
   PowerProfile,
-  test_support::with_cpu_state,
+  test_support::{
+    with_cpu_state,
+    with_profile,
+  },
   verify::Severity,
 };
 
 fn parse(source: &str) -> Expression {
   toml::from_str(source).unwrap()
-}
-
-fn with_profile(
-  state: &EvalState<'_, '_>,
-  profile: PowerProfile,
-  test: impl FnOnce(&EvalState<'_, '_>),
-) {
-  test(&EvalState {
-    power_profile_preference: profile,
-    context: state.context.clone(),
-    ..*state
-  });
 }
 
 #[test]

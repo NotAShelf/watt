@@ -4,6 +4,11 @@
 
 mod support;
 
+use std::time::{
+  Duration,
+  Instant,
+};
+
 use dbus::{
   arg::{
     PropMap,
@@ -15,17 +20,37 @@ use futures_util::StreamExt as _;
 use support::{
   Connection,
   Dictionary,
+  EPP,
+  GOVERNOR,
   Harness,
   ServiceProxy,
   bounded,
   ppd,
-  rule,
   string,
   upower,
 };
 
 const UPOWER_PATH: &str = "/org/freedesktop/UPower/PowerProfiles";
 const UPOWER_INTERFACE: &str = "org.freedesktop.UPower.PowerProfiles";
+
+const PROFILE_RULES: &str = r#"
+[[rule]]
+name     = "performance"
+priority = 20
+if       = { is-equal = "performance", value = "$power-profile-preference" }
+cpu.governor = "performance"
+
+[[rule]]
+name     = "power-saver"
+priority = 21
+if       = { is-equal = "power-saver", value = "$power-profile-preference" }
+cpu.governor = "powersave"
+
+[[rule]]
+name     = "baseline"
+priority = 0
+cpu.governor = "schedutil"
+"#;
 
 async fn active_profile(proxy: &ServiceProxy) -> String {
   bounded(proxy.get_property::<String>("ActiveProfile"))
@@ -82,8 +107,7 @@ async fn wait_for_change(
 
 #[tokio::test]
 async fn upower_name_serves_the_same_profile_state() {
-  let mut daemon =
-    Harness::start(&rule("baseline", "cpu.governor = 'schedutil'")).await;
+  let mut daemon = Harness::start(PROFILE_RULES).await;
   let connection = daemon.connection();
   let hadess = ppd(&connection).await;
   let upower = upower(&connection).await;
@@ -101,6 +125,7 @@ async fn upower_name_serves_the_same_profile_state() {
   assert_eq!(names, ["power-saver", "balanced", "performance"]);
 
   assert_eq!(active_profile(&upower).await, "balanced");
+  daemon.wait_file(GOVERNOR, "schedutil").await;
 
   // A change through either name is visible on the other, and UPower clients
   // hear about a change made through net.hadess.
@@ -108,14 +133,14 @@ async fn upower_name_serves_the_same_profile_state() {
   set_profile(&hadess, "performance").await;
   assert_eq!(active_profile(&upower).await, "performance");
   wait_for_change(&mut changes, "ActiveProfile", "performance").await;
+  daemon.wait_file(GOVERNOR, "performance").await;
 
   set_profile(&upower, "power-saver").await;
   assert_eq!(active_profile(&hadess).await, "power-saver");
-  wait_for_change(&mut changes, "ActiveProfile", "power-saver").await;
+  daemon.wait_file(GOVERNOR, "powersave").await;
 
   set_profile(&upower, "balanced").await;
-  assert_eq!(active_profile(&hadess).await, "balanced");
-  wait_for_change(&mut changes, "ActiveProfile", "balanced").await;
+  daemon.wait_file(GOVERNOR, "schedutil").await;
 
   // Holds work through the UPower name too.
   let cookie: u32 =
@@ -132,6 +157,33 @@ async fn upower_name_serves_the_same_profile_state() {
     .unwrap();
   assert_eq!(active_profile(&hadess).await, "balanced");
   wait_for_change(&mut changes, "ActiveProfile", "balanced").await;
+
+  daemon.shutdown("-TERM").await;
+}
+
+#[tokio::test]
+async fn builtin_rules_follow_the_chosen_profile() {
+  let mut daemon =
+    Harness::start(include_str!("../../config/src/config.toml")).await;
+  let connection = daemon.connection();
+  let upower = upower(&connection).await;
+
+  daemon.wait_file(EPP, "balance_performance").await;
+  // Each change applies at once, not at the next poll (5 s apart here).
+  for (profile, epp) in [
+    ("performance", "performance"),
+    ("power-saver", "power"),
+    ("balanced", "balance_performance"),
+  ] {
+    let started = Instant::now();
+    set_profile(&upower, profile).await;
+    daemon.wait_file(EPP, epp).await;
+    assert!(
+      started.elapsed() < Duration::from_secs(2),
+      "{profile} took {:?}",
+      started.elapsed(),
+    );
+  }
 
   daemon.shutdown("-TERM").await;
 }
