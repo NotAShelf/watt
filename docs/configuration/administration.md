@@ -265,8 +265,9 @@ not replayed.
 ### Power Profiles Interface
 
 `net.hadess.PowerProfiles` follows power-profiles-daemon, so desktop profile
-switchers work unchanged. The profiles are `performance`, `balanced` and
-`power-saver`.
+switchers work unchanged. Property changes are signalled with the new values
+in `PropertiesChanged`, as power-profiles-daemon sends them. The profiles are
+`performance`, `balanced` and `power-saver`.
 
 <!--markdownlint-disable MD013-->
 
