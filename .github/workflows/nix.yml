@@ -11,7 +11,6 @@ on:
         "dbus/**",
         "crates/**",
         "xtask/**",
-        "build.rs",
         "Cargo.toml",
         "Cargo.lock",
         "nix/**",
