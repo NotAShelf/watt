@@ -71,75 +71,64 @@ fn render_metrics(state: &RwLock<DaemonState>) -> String {
   let mut metrics = String::new();
   render_daemon_health(&mut metrics, &state);
 
-  metric_help(
+  gauge(
     &mut metrics,
     "watt_rule_count",
     "Configured daemon rule count.",
+    state.rule_count() as f64,
   );
-  metric_type(&mut metrics, "watt_rule_count", "gauge");
-  metric(&mut metrics, "watt_rule_count", state.rule_count() as f64);
-
-  metric_help(&mut metrics, "watt_cpu_count", "Detected CPU count.");
-  metric_type(&mut metrics, "watt_cpu_count", "gauge");
-  metric(&mut metrics, "watt_cpu_count", state.cpu_count() as f64);
+  gauge(
+    &mut metrics,
+    "watt_cpu_count",
+    "Detected CPU count.",
+    state.cpu_count() as f64,
+  );
 
   if let Some(cpu_log) = state.latest_cpu_log() {
-    metric_help(
+    gauge(
       &mut metrics,
       "watt_cpu_usage_ratio",
       "CPU usage ratio from 0 to 1.",
+      cpu_log.usage,
     );
-    metric_type(&mut metrics, "watt_cpu_usage_ratio", "gauge");
-    metric(&mut metrics, "watt_cpu_usage_ratio", cpu_log.usage);
-
-    metric_help(
+    gauge(
       &mut metrics,
       "watt_cpu_load_average_1m",
       "One minute CPU load average.",
-    );
-    metric_type(&mut metrics, "watt_cpu_load_average_1m", "gauge");
-    metric(
-      &mut metrics,
-      "watt_cpu_load_average_1m",
       cpu_log.load_average,
     );
 
     if let Some(temperature) = cpu_log.temperature {
-      metric_help(
+      gauge(
         &mut metrics,
         "watt_cpu_temperature_celsius",
         "CPU temperature in degrees Celsius.",
+        temperature,
       );
-      metric_type(&mut metrics, "watt_cpu_temperature_celsius", "gauge");
-      metric(&mut metrics, "watt_cpu_temperature_celsius", temperature);
     }
   }
 
-  metric_help(
+  gauge(
     &mut metrics,
     "watt_power_supply_discharging",
     "Whether the system is currently discharging.",
-  );
-  metric_type(&mut metrics, "watt_power_supply_discharging", "gauge");
-  metric(
-    &mut metrics,
-    "watt_power_supply_discharging",
     u8::from(state.is_discharging()) as f64,
   );
 
-  metric_help(
+  let profile_metric = "watt_active_profile";
+  metric_header(
     &mut metrics,
-    "watt_active_profile",
+    profile_metric,
     "Active power profile labelled by profile name.",
+    "gauge",
   );
-  metric_type(&mut metrics, "watt_active_profile", "gauge");
 
   let active_profile = state.active_profile();
   for profile in profile::PowerProfile::all() {
     let value = u8::from(profile == active_profile) as f64;
     labelled_metric(
       &mut metrics,
-      "watt_active_profile",
+      profile_metric,
       "profile",
       profile.as_str(),
       value,
@@ -227,32 +216,25 @@ fn render_daemon_health(metrics: &mut String, state: &DaemonState) {
       polling.duration_metrics_omitted as f64,
     ),
   ] {
-    metric_help(metrics, name, help);
-    metric_type(metrics, name, "gauge");
-    metric(metrics, name, value);
+    gauge(metrics, name, help, value);
   }
-  metric_help(
+  let name = "watt_evaluations_total";
+  metric_header(
     metrics,
-    "watt_evaluations_total",
+    name,
     "Completed daemon evaluations including degraded evaluations.",
+    "counter",
   );
-  metric_type(metrics, "watt_evaluations_total", "counter");
-  metric(
-    metrics,
-    "watt_evaluations_total",
-    state.evaluation_count() as f64,
-  );
+  let value = state.evaluation_count() as f64;
+  let _ = writeln!(metrics, "{name} {value}");
 }
 
-fn metric_help(metrics: &mut String, name: &str, help: &str) {
-  let _ = writeln!(metrics, "# HELP {name} {help}");
+fn metric_header(metrics: &mut String, name: &str, help: &str, kind: &str) {
+  let _ = writeln!(metrics, "# HELP {name} {help}\n# TYPE {name} {kind}");
 }
 
-fn metric_type(metrics: &mut String, name: &str, ty: &str) {
-  let _ = writeln!(metrics, "# TYPE {name} {ty}");
-}
-
-fn metric(metrics: &mut String, name: &str, value: f64) {
+fn gauge(metrics: &mut String, name: &str, help: &str, value: f64) {
+  metric_header(metrics, name, help, "gauge");
   let _ = writeln!(metrics, "{name} {value}");
 }
 
