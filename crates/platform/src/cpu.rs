@@ -16,7 +16,6 @@ use std::{
     Path,
     PathBuf,
   },
-  string::ToString,
   sync::Arc,
 };
 
@@ -198,29 +197,6 @@ impl fmt::Display for Cpu {
   }
 }
 
-pub(crate) fn write_verified(
-  path: impl AsRef<Path>,
-  value: &str,
-  setting: &str,
-) -> misstep::Result<()> {
-  let path = path.as_ref();
-  if fs::read(path)?.is_some_and(|observed| observed == value) {
-    fs::keep_setting(path, value);
-    return Ok(());
-  }
-
-  fs::write(path, value)?;
-  let observed = fs::read(path)?
-    .with_context(|| format!("{setting} disappeared after it was written"))?;
-  fs::observe(path, &observed);
-
-  if observed != value {
-    bail!("{setting} did not retain '{value}'; observed '{observed}'");
-  }
-
-  Ok(())
-}
-
 /// Discovered CPUs and failures from CPUs that could not be scanned.
 pub type CpuInventory = fs::Inventory<Cpu>;
 
@@ -289,10 +265,10 @@ impl Cpu {
   /// Returns current CPU usage based on delta from previous reading.
   /// Returns 0.0 on first reading when no previous stat is available.
   pub fn current_usage(&self) -> f64 {
-    match &self.previous_stat {
-      Some(prev) => self.stat.usage_delta(prev),
-      None => 0.0,
-    }
+    self
+      .previous_stat
+      .as_ref()
+      .map_or(0.0, |prev| self.stat.usage_delta(prev))
   }
 
   /// Get all CPUs, logging failures from partial discovery.
@@ -300,7 +276,6 @@ impl Cpu {
     CpuInventory::scan()?.into_devices("CPU")
   }
 
-  /// Scan CPU, tuning local copy of settings.
   fn scan(&mut self, cache: &CpuScanCache) -> misstep::Result<()> {
     log::debug!("scanning CPU {number}", number = self.number);
 
@@ -452,8 +427,6 @@ impl Cpu {
       )))
     })?;
 
-    // Store current stat as previous before updating to enable delta
-    // calculation
     self.previous_stat = Some(self.stat.clone());
 
     self.stat = stat
@@ -504,7 +477,7 @@ impl Cpu {
     )?;
     let path = self.cpufreq_path("scaling_governor");
 
-    write_verified(&path, governor, "CPU governor").with_context(|| {
+    fs::write_verified(&path, governor, "CPU governor").with_context(|| {
       format!(
         "this probably means that {self} doesn't exist or doesn't support \
          changing governors"
@@ -620,7 +593,7 @@ impl Cpu {
     let path =
       format!("/sys/devices/system/cpu/cpu{number}/power/energy_perf_bias");
 
-    write_verified(&path, epb, "CPU EPB").with_context(|| {
+    fs::write_verified(&path, epb, "CPU EPB").with_context(|| {
       format!(
         "this probably means that {self} doesn't exist or doesn't support \
          changing EPB"
@@ -646,14 +619,13 @@ impl Cpu {
       bail!("PM QoS resume latency is not available for {self}");
     }
 
-    write_verified(&path, latency, "CPU PM QoS resume latency").with_context(
-      || {
+    fs::write_verified(&path, latency, "CPU PM QoS resume latency")
+      .with_context(|| {
         format!(
           "this probably means that {self} doesn't exist or doesn't support \
            changing PM QoS resume latency"
         )
-      },
-    )?;
+      })?;
 
     log::trace!(
       "CPU {number} PM QoS resume latency set to {latency} us",
@@ -668,7 +640,7 @@ impl Cpu {
     bound: &str,
     percent: u8,
   ) -> misstep::Result<()> {
-    write_verified(
+    fs::write_verified(
       format!("/sys/devices/system/cpu/intel_pstate/{file}"),
       &percent.to_string(),
       &format!("Intel P-State {bound} performance"),

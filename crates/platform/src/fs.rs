@@ -30,6 +30,7 @@ use std::{
 };
 
 use misstep::{
+  OptionExt as _,
   ResultExt as _,
   bail,
 };
@@ -439,18 +440,16 @@ where
 {
   let path = path.as_ref();
 
-  match read(path)? {
-    Some(content) => {
-      Ok(Some(content.trim().parse::<N>().with_context(|| {
-        format!(
-          "failed to parse contents of '{path}' as a unsigned number",
-          path = path.display(),
-        )
-      })?))
-    },
-
-    None => Ok(None),
-  }
+  let Some(content) = read(path)? else {
+    return Ok(None);
+  };
+  let number = content.parse::<N>().with_context(|| {
+    format!(
+      "failed to parse contents of '{path}' as a unsigned number",
+      path = path.display(),
+    )
+  })?;
+  Ok(Some(number))
 }
 
 pub fn write(input: impl AsRef<Path>, value: &str) -> misstep::Result<()> {
@@ -491,6 +490,29 @@ pub fn write(input: impl AsRef<Path>, value: &str) -> misstep::Result<()> {
         });
       }
     });
+  }
+
+  Ok(())
+}
+
+pub(crate) fn write_verified(
+  path: impl AsRef<Path>,
+  value: &str,
+  setting: &str,
+) -> misstep::Result<()> {
+  let path = path.as_ref();
+  if read(path)?.is_some_and(|observed| observed == value) {
+    keep_setting(path, value);
+    return Ok(());
+  }
+
+  write(path, value)?;
+  let observed = read(path)?
+    .with_context(|| format!("{setting} disappeared after it was written"))?;
+  observe(path, &observed);
+
+  if observed != value {
+    bail!("{setting} did not retain '{value}'; observed '{observed}'");
   }
 
   Ok(())

@@ -8,10 +8,7 @@ use misstep::{
   bail,
 };
 
-use super::{
-  Cpu,
-  write_verified,
-};
+use super::Cpu;
 use crate::fs;
 
 const GLOBAL_CONTROLS: [(&str, bool); 4] = [
@@ -85,7 +82,7 @@ impl BoostCapabilities {
       .paths
       .iter()
       .filter_map(|path| {
-        write_verified(path, value, "CPU boost")
+        fs::write_verified(path, value, "CPU boost")
           .err()
           .map(|error| format!("{}: {error}", path.display()))
       })

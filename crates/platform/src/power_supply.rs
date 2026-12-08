@@ -28,7 +28,6 @@ pub struct PowerSupplyThresholdConfig {
   pub path_end:     &'static str,
 }
 
-/// Power supply threshold configs.
 const POWER_SUPPLY_THRESHOLD_CONFIGS: &[PowerSupplyThresholdConfig] = &[
   PowerSupplyThresholdConfig {
     manufacturer: "Standard",
@@ -40,13 +39,11 @@ const POWER_SUPPLY_THRESHOLD_CONFIGS: &[PowerSupplyThresholdConfig] = &[
     path_start:   "charge_control_start_percentage",
     path_end:     "charge_control_end_percentage",
   },
-  // Combine Huawei and ThinkPad since they use identical paths.
   PowerSupplyThresholdConfig {
     manufacturer: "ThinkPad/Huawei",
     path_start:   "charge_start_threshold",
     path_end:     "charge_stop_threshold",
   },
-  // Framework laptop support.
   PowerSupplyThresholdConfig {
     manufacturer: "Framework",
     path_start:   "charge_behaviour_start_threshold",
@@ -92,10 +89,14 @@ impl hash::Hash for PowerSupply {
 }
 
 impl PowerSupply {
+  pub fn is_system_battery(&self) -> bool {
+    self.type_ == "Battery" && !self.is_from_peripheral
+  }
+
   pub fn is_ac(&self) -> bool {
     !self.is_from_peripheral
       && (matches!(
-        &*self.type_,
+        self.type_.as_str(),
         "Mains"
           | "Wireless"
           | "USB_PD_DRP"
@@ -302,26 +303,21 @@ impl PowerSupply {
         type_ = self.type_
       );
 
-      // Common peripheral battery names.
       if Self::peripheral_name(&name_lower) {
         break 'is_from_peripheral true;
       }
 
-      // Small capacity batteries are likely not laptop batteries.
-      if let Some(energy_full) = self
+      // Below 10 Wh, a battery is more likely to belong to a peripheral.
+      if self
         .read_telemetry_n::<u64>("energy_full")
         .with_context(|| {
           format!("failed to read the max charge {self} can hold")
         })?
+        .is_some_and(|energy_full| energy_full < 10_000_000)
       {
-        // Most laptop batteries are at least 20,000,000 µWh (20 Wh).
-        // Peripheral batteries are typically much smaller.
-        if energy_full < 10_000_000 {
-          // 10 Wh in µWh.
-          break 'is_from_peripheral true;
-        }
+        break 'is_from_peripheral true;
       }
-      // Check for model name that indicates a peripheral
+
       if let Some(model_name) = fs::read(self.path.join("model_name"))
         .with_context(|| format!("failed to read the model name of {self}"))?
       {
@@ -356,8 +352,6 @@ impl PowerSupply {
         .with_context(|| format!("failed to read {self} cycle count"))?;
 
       // `health` is a textual condition such as "Good", not a percentage.
-      // Prefer the kernel's numeric state-of-health property, then derive the
-      // value from a matching energy or charge capacity pair.
       self.health = self
         .scan_health()
         .with_context(|| format!("failed to read {self} health"))?;

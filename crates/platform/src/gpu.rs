@@ -16,10 +16,7 @@ use misstep::{
 };
 use yansi::Paint as _;
 
-use crate::{
-  cpu,
-  fs,
-};
+use crate::fs;
 
 #[derive(Debug, Clone)]
 pub struct Gpu {
@@ -137,16 +134,18 @@ impl Gpu {
       return Ok(());
     }
 
+    let value = value.to_string();
+
     // The kernel rejects the write while a compositor controls the panel's
     // adaptive backlight, which must not keep the other panels from being set.
     let failures: Vec<_> = self
       .panel_paths
       .iter()
       .filter_map(|path| {
-        cpu::write_verified(path, &value.to_string(), "panel power savings")
+        fs::write_verified(path, &value, "panel power savings")
           .err()
+          .map(|error| error.to_string())
       })
-      .map(|error| format!("{error}"))
       .collect();
     if !failures.is_empty() {
       bail!(
