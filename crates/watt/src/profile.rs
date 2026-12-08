@@ -1,5 +1,8 @@
 use std::{
-  collections::HashMap,
+  collections::hash_map::{
+    Entry,
+    HashMap,
+  },
   error::Error,
   fmt,
   fs::{
@@ -28,6 +31,8 @@ pub use watt_config::{
   InvalidPowerProfile,
   PowerProfile,
 };
+
+const PROFILE_STATE_VERSION: u32 = 1;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -100,7 +105,7 @@ impl ProfileState {
     };
     let stored: StoredProfile = toml::from_str(&contents)?;
     ensure!(
-      stored.version <= 1,
+      stored.version <= PROFILE_STATE_VERSION,
       "unsupported profile state version {}",
       stored.version
     );
@@ -115,7 +120,7 @@ impl ProfileState {
     profile: PowerProfile,
   ) -> misstep::Result<()> {
     let contents = toml::to_string(&StoredProfile {
-      version: 1,
+      version: PROFILE_STATE_VERSION,
       profile,
     })?;
     let parent = path
@@ -217,17 +222,13 @@ impl ProfileState {
     cookie: u32,
     owner: Option<&str>,
   ) -> Result<(), ReleaseHoldError> {
-    if self
-      .holds
-      .get(&cookie)
-      .is_some_and(|hold| owner.is_some_and(|owner| hold.owner != owner))
-    {
+    let Entry::Occupied(hold) = self.holds.entry(cookie) else {
+      return Err(ReleaseHoldError::NotFound(cookie));
+    };
+    if owner.is_some_and(|owner| hold.get().owner != owner) {
       return Err(ReleaseHoldError::NotOwner);
     }
-    self
-      .holds
-      .remove(&cookie)
-      .ok_or(ReleaseHoldError::NotFound(cookie))?;
+    hold.remove();
 
     log::info!("profile hold released: cookie={cookie}");
     Ok(())
