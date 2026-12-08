@@ -46,7 +46,6 @@ in {
     systemd.services.watt = {
       wantedBy = ["multi-user.target"];
       conflicts = map (service: "${service}.service") conflictingServices;
-      environment.WATT_CONFIG = cfgFile;
       reloadTriggers = [cfgFile];
       serviceConfig = {
         WorkingDirectory = "";
