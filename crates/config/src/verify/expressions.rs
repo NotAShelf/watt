@@ -223,107 +223,169 @@ fn sampling_warning(duration: Duration) -> Option<String> {
   None
 }
 
+pub(super) fn verify_action_types(
+  rule: &Rule,
+  diagnostics: &mut Vec<Diagnostic>,
+) {
+  for (field, expression, expected) in rule_expression_fields(rule) {
+    if let Some(expected) = expected
+      && let Some(actual) = expression_type(expression)
+      && actual != expected
+    {
+      diagnostics.push(Diagnostic::error(
+        rule,
+        field,
+        format!("expected {expected}, got {actual}"),
+      ));
+    }
+  }
+}
+
 pub(super) fn rule_expressions(
   rule: &Rule,
 ) -> impl Iterator<Item = (&'static str, &Expression)> {
+  rule_expression_fields(rule).map(|(field, expression, _)| (field, expression))
+}
+
+fn rule_expression_fields(
+  rule: &Rule,
+) -> impl Iterator<Item = (&'static str, &Expression, Option<&'static str>)> {
   [
-    ("if", Some(&rule.condition)),
-    ("cpu.for", rule.cpu.for_.as_ref()),
-    ("cpu.governor", rule.cpu.governor.as_ref()),
+    ("if", Some(&rule.condition), None),
+    ("cpu.for", rule.cpu.for_.as_ref(), None),
+    ("cpu.governor", rule.cpu.governor.as_ref(), Some("string")),
     (
       "cpu.energy-performance-preference",
       rule.cpu.energy_performance_preference.as_ref(),
+      None,
     ),
-    ("cpu.energy-perf-bias", rule.cpu.energy_perf_bias.as_ref()),
+    (
+      "cpu.energy-perf-bias",
+      rule.cpu.energy_perf_bias.as_ref(),
+      Some("string"),
+    ),
     (
       "cpu.frequency-mhz-minimum",
       rule.cpu.frequency_mhz_minimum.as_ref(),
+      None,
     ),
     (
       "cpu.frequency-mhz-maximum",
       rule.cpu.frequency_mhz_maximum.as_ref(),
+      None,
     ),
-    ("cpu.turbo", rule.cpu.turbo.as_ref()),
+    ("cpu.turbo", rule.cpu.turbo.as_ref(), Some("boolean")),
     (
       "cpu.pstate-min-performance-percent",
       rule.cpu.pstate_min_performance_percent.as_ref(),
+      None,
     ),
     (
       "cpu.pstate-max-performance-percent",
       rule.cpu.pstate_max_performance_percent.as_ref(),
+      None,
     ),
-    ("cpu.dma-latency-us", rule.cpu.dma_latency_us.as_ref()),
+    ("cpu.dma-latency-us", rule.cpu.dma_latency_us.as_ref(), None),
     (
       "cpu.pm-qos-resume-latency-us",
       rule.cpu.pm_qos_resume_latency_us.as_ref(),
+      None,
     ),
-    ("uncore.for", rule.uncore.for_.as_ref()),
+    ("uncore.for", rule.uncore.for_.as_ref(), None),
     (
       "uncore.frequency-khz-minimum",
       rule.uncore.frequency_khz_minimum.as_ref(),
+      None,
     ),
     (
       "uncore.frequency-khz-maximum",
       rule.uncore.frequency_khz_maximum.as_ref(),
+      None,
     ),
-    ("vm.dirty-bytes", rule.vm.dirty_bytes.as_ref()),
+    ("vm.dirty-bytes", rule.vm.dirty_bytes.as_ref(), None),
     (
       "vm.dirty-background-bytes",
       rule.vm.dirty_background_bytes.as_ref(),
+      None,
     ),
-    ("vm.dirty-ratio", rule.vm.dirty_ratio.as_ref()),
+    ("vm.dirty-ratio", rule.vm.dirty_ratio.as_ref(), None),
     (
       "vm.dirty-background-ratio",
       rule.vm.dirty_background_ratio.as_ref(),
+      None,
     ),
     (
       "vm.transparent-hugepages",
       rule.vm.transparent_hugepages.as_ref(),
+      Some("string"),
     ),
     (
       "vm.transparent-hugepage-defrag",
       rule.vm.transparent_hugepage_defrag.as_ref(),
+      Some("string"),
     ),
-    ("disk.for", rule.disk.for_.as_ref()),
-    ("disk.scheduler", rule.disk.scheduler.as_ref()),
-    ("disk.readahead-kib", rule.disk.readahead_kib.as_ref()),
-    ("disk.apm", rule.disk.apm.as_ref()),
-    ("disk.spindown", rule.disk.spindown.as_ref()),
-    ("disk.alpm", rule.disk.alpm.as_ref()),
-    ("usb.for", rule.usb.for_.as_ref()),
-    ("usb.autosuspend", rule.usb.autosuspend.as_ref()),
+    ("disk.for", rule.disk.for_.as_ref(), None),
+    (
+      "disk.scheduler",
+      rule.disk.scheduler.as_ref(),
+      Some("string"),
+    ),
+    ("disk.readahead-kib", rule.disk.readahead_kib.as_ref(), None),
+    ("disk.apm", rule.disk.apm.as_ref(), None),
+    ("disk.spindown", rule.disk.spindown.as_ref(), None),
+    ("disk.alpm", rule.disk.alpm.as_ref(), Some("string")),
+    ("usb.for", rule.usb.for_.as_ref(), None),
+    (
+      "usb.autosuspend",
+      rule.usb.autosuspend.as_ref(),
+      Some("boolean"),
+    ),
     (
       "usb.autosuspend-delay-seconds",
       rule.usb.autosuspend_delay_seconds.as_ref(),
+      None,
     ),
-    ("audio.timeout-seconds", rule.audio.timeout_seconds.as_ref()),
+    (
+      "audio.timeout-seconds",
+      rule.audio.timeout_seconds.as_ref(),
+      None,
+    ),
     (
       "audio.reset-controller",
       rule.audio.reset_controller.as_ref(),
+      Some("boolean"),
     ),
-    ("gpu.for", rule.gpu.for_.as_ref()),
+    ("gpu.for", rule.gpu.for_.as_ref(), None),
     (
       "gpu.panel-power-savings",
       rule.gpu.panel_power_savings.as_ref(),
+      None,
     ),
-    ("gpu.radeon-powersave", rule.gpu.radeon_powersave.as_ref()),
-    ("power.for", rule.power.for_.as_ref()),
+    (
+      "gpu.radeon-powersave",
+      rule.gpu.radeon_powersave.as_ref(),
+      Some("string"),
+    ),
+    ("power.for", rule.power.for_.as_ref(), None),
     (
       "power.charge-threshold-start",
       rule.power.charge_threshold_start.as_ref(),
+      None,
     ),
     (
       "power.charge-threshold-end",
       rule.power.charge_threshold_end.as_ref(),
+      None,
     ),
     (
       "power.platform-profile",
       rule.power.platform_profile.as_ref(),
+      Some("string"),
     ),
   ]
   .into_iter()
-  .filter_map(|(field, expression)| {
-    expression.map(|expression| (field, expression))
+  .filter_map(|(field, expression, expected)| {
+    expression.map(|expression| (field, expression, expected))
   })
 }
 

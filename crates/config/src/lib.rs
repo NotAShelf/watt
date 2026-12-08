@@ -14,7 +14,9 @@ pub use telemetry::{
 pub mod verify;
 
 mod eval;
+mod expression;
 mod rule;
+pub use expression::Expression;
 pub use rule::EvaluatedRule;
 
 #[cfg(test)] mod eval_tests;
@@ -79,9 +81,7 @@ fn find_battery<'a>(
 ) -> Option<&'a power_supply::PowerSupply> {
   power_supplies
     .iter()
-    .find(|ps| {
-      ps.name == name && ps.type_ == "Battery" && !ps.is_from_peripheral
-    })
+    .find(|ps| ps.name == name && ps.is_system_battery())
     .map(|arc| arc.as_ref())
 }
 
@@ -89,12 +89,9 @@ fn find_battery<'a>(
 pub fn find_batteries(
   power_supplies: &HashSet<Arc<power_supply::PowerSupply>>,
 ) -> Vec<&power_supply::PowerSupply> {
-  // XXX: this repetition could be avoided if we extract the filter into
-  // something like is_battery() also at the module level but I don't think
-  // it's actually worth creating a function for.
   power_supplies
     .iter()
-    .filter(|ps| ps.type_ == "Battery" && !ps.is_from_peripheral)
+    .filter(|ps| ps.is_system_battery())
     .map(|arc| arc.as_ref())
     .collect()
 }
@@ -207,13 +204,10 @@ impl CpusDelta {
     &self,
     state: &EvalState<'_, '_>,
   ) -> misstep::Result<Vec<Arc<cpu::Cpu>>> {
-    let mut cpus: Vec<_> = match &self.for_ {
-      Some(expression) => {
-        let numbers = expression
-          .eval(state)?
-          .context("`cpu.for` resolved to undefined")?
-          .try_into_list()
-          .context("`cpu.for` was not a list")?
+    let selected = eval_selector(self.for_.as_ref(), state, "cpu.for")?;
+    let mut cpus: Vec<_> = match selected {
+      Some(items) => {
+        let numbers = items
           .into_iter()
           .map(Self::cpu_number)
           .collect::<misstep::Result<HashSet<_>>>()?;
@@ -320,6 +314,22 @@ impl CpusDelta {
   }
 }
 
+fn eval_selector(
+  selector: Option<&Expression>,
+  state: &EvalState<'_, '_>,
+  field: &str,
+) -> misstep::Result<Option<Vec<Expression>>> {
+  let Some(selector) = selector else {
+    return Ok(None);
+  };
+  selector
+    .eval(state)?
+    .with_context(|| format!("`{field}` resolved to undefined"))?
+    .try_into_list()
+    .with_context(|| format!("`{field}` was not a list"))
+    .map(Some)
+}
+
 fn select_devices<'a, D>(
   selector: Option<&Expression>,
   state: &EvalState<'_, '_>,
@@ -327,14 +337,9 @@ fn select_devices<'a, D>(
   devices: &'a HashSet<Arc<D>>,
   name: fn(&D) -> &str,
 ) -> misstep::Result<impl Iterator<Item = &'a Arc<D>> + use<'a, D>> {
-  let names = if let Some(selector) = selector {
-    let names = selector
-      .eval(state)?
-      .with_context(|| format!("`{field}` resolved to undefined"))?
-      .try_into_list()
-      .with_context(|| format!("`{field}` was not a list"))?;
+  let names = if let Some(items) = eval_selector(selector, state, field)? {
     Some(
-      names
+      items
         .into_iter()
         .map(|name| {
           name
@@ -895,381 +900,6 @@ impl PowersDelta {
       eval_string(&self.platform_profile, state, "power.platform-profile")?;
 
     Ok((deltas, platform_profile))
-  }
-}
-
-mod expression {
-  macro_rules! named {
-    ($variant:ident => $value:literal) => {
-      pub mod $variant {
-        pub fn serialize<S: serde::Serializer>(
-          serializer: S,
-        ) -> Result<S::Ok, S::Error> {
-          serializer.serialize_str($value)
-        }
-
-        pub fn deserialize<'de, D: serde::Deserializer<'de>>(
-          deserializer: D,
-        ) -> Result<(), D::Error> {
-          struct Visitor;
-
-          impl<'de> serde::de::Visitor<'de> for Visitor {
-            type Value = ();
-
-            fn expecting(
-              &self,
-              writer: &mut std::fmt::Formatter,
-            ) -> std::fmt::Result {
-              writer.write_str(concat!("\"", $value, "\""))
-            }
-
-            fn visit_str<E: serde::de::Error>(
-              self,
-              value: &str,
-            ) -> Result<Self::Value, E> {
-              if value != $value {
-                return Err(E::invalid_value(
-                  serde::de::Unexpected::Str(value),
-                  &self,
-                ));
-              }
-
-              Ok(())
-            }
-          }
-
-          deserializer.deserialize_str(Visitor)
-        }
-      }
-    };
-  }
-
-  named!(frequency_available => "?frequency-available");
-  named!(turbo_available => "?turbo-available");
-
-  named!(cpu_usage => "%cpu-usage");
-  named!(cpu_usage_volatility => "$cpu-usage-volatility");
-  named!(cpu_temperature => "$cpu-temperature");
-  named!(cpu_temperature_volatility => "$cpu-temperature-volatility");
-  named!(cpu_idle_seconds => "$cpu-idle-seconds");
-  named!(cpu_frequency_maximum => "$cpu-frequency-maximum");
-  named!(cpu_frequency_minimum => "$cpu-frequency-minimum");
-
-  named!(cpu_scaling_maximum => "$cpu-scaling-maximum");
-
-  named!(cpu_core_count => "%cpu-core-count");
-
-  named!(lid_closed => "?lid-closed");
-  named!(virtual_machine => "?virtual-machine");
-
-  named!(hour_of_day => "$hour-of-day");
-
-  named!(power_supply_charge => "%power-supply-charge");
-  named!(power_supply_discharge_rate => "%power-supply-discharge-rate");
-
-  named!(battery_cycles => "$battery-cycles");
-  named!(battery_health => "%battery-health");
-
-  named!(discharging => "?discharging");
-  named!(power_profile_preference => "$power-profile-preference");
-}
-
-#[derive(
-  Serialize, Deserialize, schemars::JsonSchema, Debug, Clone, PartialEq,
-)]
-#[serde(untagged)]
-#[must_use]
-pub enum Expression {
-  IsGovernorAvailable {
-    #[serde(rename = "is-governor-available")]
-    value: Box<Expression>,
-  },
-  IsEnergyPerformancePreferenceAvailable {
-    #[serde(rename = "is-energy-performance-preference-available")]
-    value: Box<Expression>,
-  },
-  IsEnergyPerfBiasAvailable {
-    #[serde(rename = "is-energy-perf-bias-available")]
-    value: Box<Expression>,
-  },
-  IsPlatformProfileAvailable {
-    #[serde(rename = "is-platform-profile-available")]
-    value: Box<Expression>,
-  },
-  IsChassisType {
-    #[serde(rename = "is-chassis-type")]
-    value: Box<Expression>,
-  },
-
-  FirstAvailableGovernor {
-    #[serde(rename = "first-available-governor")]
-    values: Vec<Expression>,
-  },
-  FirstAvailableEnergyPerformancePreference {
-    #[serde(rename = "first-available-energy-performance-preference")]
-    values: Vec<Expression>,
-  },
-  FirstAvailableEnergyPerfBias {
-    #[serde(rename = "first-available-energy-perf-bias")]
-    values: Vec<Expression>,
-  },
-  FirstAvailablePlatformProfile {
-    #[serde(rename = "first-available-platform-profile")]
-    values: Vec<Expression>,
-  },
-
-  IsDriverLoaded {
-    #[serde(rename = "is-driver-loaded")]
-    value: Box<Expression>,
-  },
-
-  IsBatteryAvailable {
-    #[serde(rename = "is-battery-available")]
-    value: Box<Expression>,
-  },
-
-  #[serde(with = "expression::frequency_available")]
-  #[schemars(with = "String")]
-  FrequencyAvailable,
-
-  #[serde(with = "expression::turbo_available")]
-  #[schemars(with = "String")]
-  TurboAvailable,
-
-  #[serde(with = "expression::cpu_usage")]
-  #[schemars(with = "String")]
-  CpuUsage,
-
-  #[serde(with = "expression::cpu_usage_volatility")]
-  #[schemars(with = "String")]
-  CpuUsageVolatility,
-
-  CpuUsageSince {
-    #[serde(rename = "cpu-usage-since")]
-    duration: Box<Expression>,
-  },
-
-  #[serde(with = "expression::cpu_temperature")]
-  #[schemars(with = "String")]
-  CpuTemperature,
-
-  #[serde(with = "expression::cpu_temperature_volatility")]
-  #[schemars(with = "String")]
-  CpuTemperatureVolatility,
-
-  #[serde(with = "expression::cpu_idle_seconds")]
-  #[schemars(with = "String")]
-  CpuIdleSeconds,
-
-  #[serde(with = "expression::cpu_frequency_maximum")]
-  #[schemars(with = "String")]
-  CpuFrequencyMaximum,
-
-  #[serde(with = "expression::cpu_frequency_minimum")]
-  #[schemars(with = "String")]
-  CpuFrequencyMinimum,
-
-  #[serde(with = "expression::cpu_scaling_maximum")]
-  #[schemars(with = "String")]
-  CpuScalingMaximum,
-
-  #[serde(with = "expression::cpu_core_count")]
-  #[schemars(with = "String")]
-  CpuCoreCount,
-
-  LoadAverageSince {
-    #[serde(rename = "load-average-since")]
-    duration: Box<Expression>,
-  },
-
-  #[serde(with = "expression::lid_closed")]
-  #[schemars(with = "String")]
-  LidClosed,
-
-  #[serde(with = "expression::virtual_machine")]
-  #[schemars(with = "String")]
-  VirtualMachine,
-
-  #[serde(with = "expression::hour_of_day")]
-  #[schemars(with = "String")]
-  HourOfDay,
-
-  #[serde(with = "expression::power_supply_charge")]
-  #[schemars(with = "String")]
-  PowerSupplyCharge,
-
-  #[serde(with = "expression::power_supply_discharge_rate")]
-  #[schemars(with = "String")]
-  PowerSupplyDischargeRate,
-
-  #[serde(with = "expression::battery_cycles")]
-  #[schemars(with = "String")]
-  BatteryCycles,
-
-  #[serde(with = "expression::battery_health")]
-  #[schemars(with = "String")]
-  BatteryHealth,
-
-  BatteryCyclesFor {
-    #[serde(rename = "battery-cycles-for")]
-    name: String,
-  },
-
-  BatteryHealthFor {
-    #[serde(rename = "battery-health-for")]
-    name: String,
-  },
-
-  #[serde(with = "expression::discharging")]
-  #[schemars(with = "String")]
-  Discharging,
-
-  #[serde(with = "expression::power_profile_preference")]
-  #[schemars(with = "String")]
-  PowerProfilePreference,
-
-  Boolean(bool),
-
-  Number(f64),
-
-  String(String),
-
-  List(Vec<Expression>),
-
-  // NUMBER OPERATIONS
-  Plus {
-    #[serde(rename = "value")]
-    a: Box<Expression>,
-    #[serde(rename = "plus")]
-    b: Box<Expression>,
-  },
-  Minus {
-    #[serde(rename = "value")]
-    a: Box<Expression>,
-    #[serde(rename = "minus")]
-    b: Box<Expression>,
-  },
-  Multiply {
-    #[serde(rename = "value")]
-    a: Box<Expression>,
-    #[serde(rename = "multiply")]
-    b: Box<Expression>,
-  },
-  Power {
-    #[serde(rename = "value")]
-    a: Box<Expression>,
-    #[serde(rename = "power")]
-    b: Box<Expression>,
-  },
-  Divide {
-    #[serde(rename = "value")]
-    a: Box<Expression>,
-    #[serde(rename = "divide")]
-    b: Box<Expression>,
-  },
-
-  LessThan {
-    #[serde(rename = "value")]
-    a: Box<Expression>,
-    #[serde(rename = "is-less-than")]
-    b: Box<Expression>,
-  },
-  MoreThan {
-    #[serde(rename = "value")]
-    a: Box<Expression>,
-    #[serde(rename = "is-more-than")]
-    b: Box<Expression>,
-  },
-
-  Minimum {
-    #[serde(rename = "minimum")]
-    numbers: Vec<Expression>,
-  },
-  Maximum {
-    #[serde(rename = "maximum")]
-    numbers: Vec<Expression>,
-  },
-
-  // BOOLEAN OPERATIONS
-  IfElse {
-    #[serde(rename = "if")]
-    condition:   Box<Expression>,
-    #[serde(rename = "then")]
-    consequence: Box<Expression>,
-    #[serde(default, rename = "else", skip_serializing_if = "is_default")]
-    alternative: Option<Box<Expression>>,
-  },
-
-  IsUnset {
-    #[serde(rename = "is-unset")]
-    a: Box<Expression>,
-  },
-
-  And {
-    #[serde(rename = "value")]
-    a: Box<Expression>,
-    #[serde(rename = "and")]
-    b: Box<Expression>,
-  },
-  Or {
-    #[serde(rename = "value")]
-    a: Box<Expression>,
-    #[serde(rename = "or")]
-    b: Box<Expression>,
-  },
-
-  All {
-    all: Vec<Expression>,
-  },
-  Any {
-    any: Vec<Expression>,
-  },
-
-  Not {
-    not: Box<Expression>,
-  },
-
-  // OTHER OPERATIONS
-  Equal {
-    #[serde(rename = "value")]
-    a:      Box<Expression>,
-    #[serde(rename = "is-equal")]
-    b:      Box<Expression>,
-    leeway: Box<Expression>,
-  },
-}
-
-impl Expression {
-  pub fn try_into_number(self) -> misstep::Result<f64> {
-    let Self::Number(number) = self else {
-      bail!("tried to cast '{self:?}' to a number, failed")
-    };
-
-    Ok(number)
-  }
-
-  pub fn try_into_boolean(self) -> misstep::Result<bool> {
-    let Self::Boolean(boolean) = self else {
-      bail!("tried to cast '{self:?}' to a boolean, failed")
-    };
-
-    Ok(boolean)
-  }
-
-  pub fn try_into_string(self) -> misstep::Result<String> {
-    let Self::String(string) = self else {
-      bail!("tried to cast '{self:?}' to a string, failed")
-    };
-
-    Ok(string)
-  }
-
-  pub fn try_into_list(self) -> misstep::Result<Vec<Expression>> {
-    let Self::List(list) = self else {
-      bail!("tried to cast '{self:?}' to a list, failed")
-    };
-
-    Ok(list)
   }
 }
 

@@ -132,7 +132,7 @@ impl DaemonConfig {
       expressions::verify_rule_expressions(rule, &mut diagnostics);
       verify_condition(rule, &mut diagnostics);
       verify_selections(rule, &mut diagnostics);
-      verify_action_types(rule, &mut diagnostics);
+      expressions::verify_action_types(rule, &mut diagnostics);
       verify_vm_numbers(rule, &mut diagnostics);
       verify_vm_conflicts(rule, &mut diagnostics);
       verify_vm_modes(rule, &mut diagnostics);
@@ -351,48 +351,6 @@ fn verify_vm_numbers(rule: &Rule, diagnostics: &mut Vec<Diagnostic>) {
   ] {
     if let Some(error) = error {
       diagnostics.push(Diagnostic::error(rule, field, error.to_string()));
-    }
-  }
-}
-
-fn verify_action_types(rule: &Rule, diagnostics: &mut Vec<Diagnostic>) {
-  for (field, expression, expected) in [
-    ("cpu.governor", &rule.cpu.governor, "string"),
-    ("cpu.energy-perf-bias", &rule.cpu.energy_perf_bias, "string"),
-    ("cpu.turbo", &rule.cpu.turbo, "boolean"),
-    (
-      "vm.transparent-hugepages",
-      &rule.vm.transparent_hugepages,
-      "string",
-    ),
-    (
-      "vm.transparent-hugepage-defrag",
-      &rule.vm.transparent_hugepage_defrag,
-      "string",
-    ),
-    ("disk.scheduler", &rule.disk.scheduler, "string"),
-    ("disk.alpm", &rule.disk.alpm, "string"),
-    ("usb.autosuspend", &rule.usb.autosuspend, "boolean"),
-    (
-      "audio.reset-controller",
-      &rule.audio.reset_controller,
-      "boolean",
-    ),
-    ("gpu.radeon-powersave", &rule.gpu.radeon_powersave, "string"),
-    (
-      "power.platform-profile",
-      &rule.power.platform_profile,
-      "string",
-    ),
-  ] {
-    if let Some(actual) = expression.as_ref().and_then(expression_type)
-      && actual != expected
-    {
-      diagnostics.push(Diagnostic::error(
-        rule,
-        field,
-        format!("expected {expected}, got {actual}"),
-      ));
     }
   }
 }
