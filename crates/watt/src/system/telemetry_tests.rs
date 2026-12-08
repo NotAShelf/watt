@@ -3,6 +3,22 @@ use std::collections::VecDeque;
 use super::*;
 use crate::test_support::SystemFixture;
 
+fn compute_poll_delay(
+  system: &System,
+  last_polling_delay: Option<Duration>,
+  last_cpu_activity: Instant,
+  now: Instant,
+) -> Duration {
+  PollingDiagnostics::calculate(
+    system,
+    last_polling_delay,
+    last_cpu_activity,
+    now,
+    &system.cpu_history(now),
+  )
+  .delay()
+}
+
 fn discharge_history(samples: &[(u64, f64)]) -> System {
   let start = Instant::now();
   System {

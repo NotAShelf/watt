@@ -1,4 +1,3 @@
-#[cfg(not(unix))] use std::future;
 use std::{
   collections::{
     BTreeMap,
@@ -36,14 +35,14 @@ use misstep::{
   ResultExt as _,
   bail,
 };
-#[cfg(unix)]
-use tokio::signal::unix::{
-  Signal,
-  SignalKind,
-  signal as unix_signal,
-};
 use tokio::{
-  signal,
+  signal::{
+    self,
+    unix::{
+      SignalKind,
+      signal as unix_signal,
+    },
+  },
   sync::{
     RwLock,
     broadcast,
@@ -253,27 +252,19 @@ struct System {
   load_average_1min: f64,
   polling_delay:     Option<Duration>,
 
-  /// All CPUs.
   cpus:             HashSet<Arc<cpu::Cpu>>,
-  /// CPU usage and temperature log.
   cpu_log:          VecDeque<CpuLog>,
   cpu_temperatures: HashMap<u32, f64>,
 
-  /// All Intel uncore frequency devices.
   uncores: HashSet<Arc<uncore::Uncore>>,
 
-  /// All block devices Watt can tune.
   disks: HashSet<Arc<disk::Disk>>,
 
-  /// All USB devices Watt can tune.
   usb_devices: HashSet<Arc<usb::UsbDevice>>,
 
-  /// All GPU devices Watt can tune.
   gpus: HashSet<Arc<gpu::Gpu>>,
 
-  /// All power supplies.
   power_supplies:   HashSet<Arc<power_supply::PowerSupply>>,
-  /// Power supply status log.
   power_supply_log: VecDeque<PowerSupplyLog>,
 
   /// Battery cycle count (aggregated average across all batteries).
@@ -644,9 +635,11 @@ impl System {
   }
 
   fn aggregate_battery_data(&mut self) {
-    let batteries = config::find_batteries(&self.power_supplies);
-    let (cycle_sum, cycle_count, health_sum, health_count) =
-      batteries.iter().fold(
+    let (cycle_sum, cycle_count, health_sum, health_count) = self
+      .power_supplies
+      .iter()
+      .filter(|supply| supply.is_system_battery())
+      .fold(
         (0u64, 0u32, 0.0, 0u32),
         |(cycles, cycle_count, health, health_count), battery| {
           (
@@ -924,12 +917,10 @@ impl System {
           continue;
         };
 
-        // Look for lid switch input device
         let "Lid Switch" = name.trim() else {
           continue;
         };
 
-        // Read the lid switch state from the SW_LID capability
         let state_path = entry_path.join("device/capabilities/sw");
 
         let Some(sw_caps) = fs::read(&state_path).with_context(|| {
@@ -961,8 +952,6 @@ impl System {
       }
     }
 
-    // If we reach here, this is likely a desktop or the lid state is not
-    // available Default to lid open (false)
     log::debug!(
       "no lid switch found, assuming desktop or lid state unavailable"
     );
@@ -981,25 +970,20 @@ impl System {
       // One, 14=Sub Notebook, 15=Space-saving, 16=Lunch Box, 17=Main
       // Server Chassis, 31=Convertible Laptop
       match chassis_type.trim() {
-        // Desktop form factors.
         "3" | "4" | "5" | "6" | "7" | "15" | "16" | "17" => {
           log::debug!("chassis is a desktop form factor, short circuting true");
           return Ok(true);
         },
 
-        // Laptop form factors.
         "9" | "10" | "14" | "31" => {
           log::debug!("chassis is a laptop form factor, short circuting false");
           return Ok(false);
         },
 
-        // Unknown, continue with other checks
         unknown => log::debug!("unknown chassis type: '{unknown}'"),
-        // God, I hate hardware.
       }
     }
 
-    // Check battery-specific ACPI paths that laptops typically have
     let laptop_acpi_paths = [
       "/sys/class/power_supply/BAT0",
       "/sys/class/power_supply/BAT1",
@@ -1010,7 +994,7 @@ impl System {
     for path in laptop_acpi_paths {
       if fs::exists(path) {
         log::debug!("path '{path}' exists, short circuting false");
-        return Ok(false); // Likely a laptop.
+        return Ok(false);
       }
     }
 
@@ -1022,10 +1006,9 @@ impl System {
 
     if !power_saving_exists {
       log::debug!("power saving paths do not exist, short circuting true");
-      return Ok(true); // likely a desktop.
+      return Ok(true);
     }
 
-    // Default to assuming desktop if we can't determine.
     log::debug!(
       "cannot determine whether if we are a desktop, defaulting to true"
     );
@@ -1118,46 +1101,16 @@ impl System {
   }
 }
 
-/// Calculate the idle time multiplier from CPU inactivity.
-///
-/// Returns a multiplier between 1.0 and 5.0:
-/// - For idle times < 2 minutes: Linear interpolation from 1.0 to 2.0
-/// - For idle times >= 2 minutes: Logarithmic scaling (1.0 + log2(minutes))
+/// Scales linearly to 2 minutes, then logarithmically, up to a factor of 5.
 fn idle_multiplier(idle_for: Duration) -> f64 {
-  let factor = match idle_for.as_secs() < 120 {
-    // Less than 2 minutes.
-    // Linear interpolation from 1.0 (at 0s) to 2.0 (at 120s)
-    true => (idle_for.as_secs() as f64) / 120.0,
-
-    // 2 minutes or more.
-    // Logarithmic scaling: 1.0 + log2(minutes)
-    false => {
-      let idle_minutes = idle_for.as_secs() as f64 / 60.0;
-      idle_minutes.log2()
-    },
+  let seconds = idle_for.as_secs();
+  let factor = if seconds < 120 {
+    seconds as f64 / 120.0
+  } else {
+    (seconds as f64 / 60.0).log2()
   };
 
-  // Clamp the multiplier to avoid excessive delays.
   (1.0 + factor).clamp(1.0, 5.0)
-}
-
-#[cfg(test)]
-fn compute_poll_delay(
-  system: &System,
-  last_polling_delay: Option<Duration>,
-  last_cpu_activity: Instant,
-  now: Instant,
-) -> Duration {
-  Duration::from_secs_f64(
-    PollingDiagnostics::calculate(
-      system,
-      last_polling_delay,
-      last_cpu_activity,
-      now,
-      &system.cpu_history(now),
-    )
-    .clamped_delay_seconds,
-  )
 }
 
 fn detect_performance_degradation(
@@ -1191,55 +1144,13 @@ fn turbo_restricted_externally(system: &System) -> bool {
 }
 
 async fn wait_for_shutdown() -> misstep::Result<()> {
-  #[cfg(unix)]
-  {
-    let mut terminate =
-      signal::unix::signal(signal::unix::SignalKind::terminate())
-        .context("failed to listen for SIGTERM")?;
-    tokio::select! {
-      result = signal::ctrl_c() => Ok(result.context("failed to listen for Ctrl-C")?),
-      _ = terminate.recv() => Ok(()),
-    }
+  let mut terminate = unix_signal(SignalKind::terminate())
+    .context("failed to listen for SIGTERM")?;
+  tokio::select! {
+    result = signal::ctrl_c() => result.context("failed to listen for Ctrl-C")?,
+    _ = terminate.recv() => (),
   }
-
-  #[cfg(not(unix))]
-  {
-    signal::ctrl_c()
-      .await
-      .context("failed to listen for Ctrl-C")?;
-    Ok(())
-  }
-}
-
-struct ReloadSignal {
-  #[cfg(unix)]
-  signal: Signal,
-}
-
-impl ReloadSignal {
-  fn new() -> misstep::Result<Self> {
-    #[cfg(unix)]
-    {
-      Ok(Self {
-        signal: unix_signal(SignalKind::hangup())
-          .context("failed to listen for SIGHUP")?,
-      })
-    }
-    #[cfg(not(unix))]
-    {
-      Ok(Self {})
-    }
-  }
-
-  async fn wait(&mut self) -> misstep::Result<()> {
-    #[cfg(unix)]
-    {
-      self.signal.recv().await.context("SIGHUP listener closed")?;
-      Ok(())
-    }
-    #[cfg(not(unix))]
-    future::pending().await
-  }
+  Ok(())
 }
 
 fn read_chassis_type() -> misstep::Result<Option<String>> {
@@ -1819,21 +1730,19 @@ fn apply_actions(
 }
 
 struct PollingState {
-  last_polling_delay: Option<Duration>,
-  last_cpu_activity:  Instant,
-  system:             System,
-  runtime_failures:   RuntimeFailures,
-  dma_latency:        cpu::DmaLatency,
+  last_cpu_activity: Instant,
+  system:            System,
+  runtime_failures:  RuntimeFailures,
+  dma_latency:       cpu::DmaLatency,
 }
 
 impl PollingState {
   fn new() -> Self {
     Self {
-      last_polling_delay: None,
-      last_cpu_activity:  Instant::now(),
-      system:             System::default(),
-      runtime_failures:   RuntimeFailures::default(),
-      dma_latency:        cpu::DmaLatency::default(),
+      last_cpu_activity: Instant::now(),
+      system:            System::default(),
+      runtime_failures:  RuntimeFailures::default(),
+      dma_latency:       cpu::DmaLatency::default(),
     }
   }
 
@@ -1877,14 +1786,13 @@ impl PollingState {
 
     let mut diagnostics = PollingDiagnostics::calculate(
       &self.system,
-      self.last_polling_delay,
+      self.system.polling_delay,
       self.last_cpu_activity,
       now,
       &history,
     );
-    let delay = Duration::from_secs_f64(diagnostics.clamped_delay_seconds);
+    let delay = diagnostics.delay();
     self.system.polling_delay = Some(delay);
-    self.last_polling_delay = Some(delay);
     self.runtime_failures.finish_iteration();
     let degradation_reason = detect_performance_degradation(
       &self.system,
@@ -2056,11 +1964,13 @@ async fn run_polling_loop(
   let _managed_settings = fs::manage_settings();
   let shutdown_signal = wait_for_shutdown();
   tokio::pin!(shutdown_signal);
-  let mut reload_signal = ReloadSignal::new()?;
+  let mut reload_signal =
+    unix_signal(SignalKind::hangup()).context("failed to listen for SIGHUP")?;
   let mut sleep_for = Duration::ZERO;
 
   loop {
-    let reload_wait = reload_signal.wait();
+    let reload_wait =
+      async { reload_signal.recv().await.context("SIGHUP listener closed") };
     tokio::pin!(reload_wait);
     let reload = match next_daemon_event(
       shutdown_signal.as_mut(),

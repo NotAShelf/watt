@@ -99,6 +99,10 @@ impl PollingDiagnostics {
     }
   }
 
+  pub(super) fn delay(&self) -> Duration {
+    Duration::from_secs_f64(self.clamped_delay_seconds)
+  }
+
   pub(super) fn update_requirements(
     &mut self,
     requirements: &DurationRequirements,
