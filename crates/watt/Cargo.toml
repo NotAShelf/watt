@@ -7,35 +7,35 @@ rust-version.workspace = true
 license.workspace      = true
 repository.workspace   = true
 
-[lints]
-workspace = true
-
-[dependencies]
-caress.workspace              = true
-dbus.workspace                = true
-dbus-crossroads.workspace     = true
-dbus-tokio.workspace          = true
-futures-channel.workspace      = true
-env_logger.workspace          = true
-misstep.workspace             = true
-pound.workspace               = true
-futures-util.workspace        = true
-log.workspace                 = true
-schemars.workspace            = true
-serde.workspace               = true
-serde_json.workspace          = true
-tempfile.workspace            = true
-tiny_http                     = { optional = true, workspace = true }
-tokio.workspace               = true
-toml.workspace                = true
-watt-config.workspace         = true
-watt-platform.workspace       = true
-yansi.workspace               = true
-
-[dev-dependencies]
-rustix.workspace = true
-watt-platform = { workspace = true, features = [ "test-support" ] }
-
 [features]
 default = [  ]
 metrics = [ "dep:tiny_http", "watt-config/metrics" ]
+
+[dependencies]
+caress.workspace          = true
+dbus                      = { workspace = true, features = [ "futures", "vendored" ] }
+dbus-crossroads.workspace = true
+dbus-tokio.workspace      = true
+env_logger                = { workspace = true, features = [ "auto-color" ] }
+futures-channel.workspace = true
+futures-util              = { workspace = true, features = [ "std" ] }
+log.workspace             = true
+misstep.workspace         = true
+pound.workspace           = true
+schemars.workspace        = true
+serde                     = { workspace = true, features = [ "derive" ] }
+serde_json.workspace      = true
+tempfile.workspace        = true
+tiny_http                 = { optional = true, workspace = true }
+tokio                     = { workspace = true, features = [ "macros", "rt-multi-thread", "signal", "sync", "time" ] }
+toml.workspace            = true
+watt-config.workspace     = true
+watt-platform.workspace   = true
+yansi                     = { workspace = true, features = [ "detect-env", "detect-tty" ] }
+
+[dev-dependencies]
+rustix        = { workspace = true, features = [ "fs" ] }
+watt-platform = { workspace = true, features = [ "test-support" ] }
+
+[lints]
+workspace = true

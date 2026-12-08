@@ -21,24 +21,24 @@ pound   = "0.6.1"
 misstep = "0.4.1"
 caress  = "0.3.0"
 
-dbus            = { features = [ "futures", "vendored" ], version = "0.9.12" }
+dbus            = "0.9.12"
 dbus-crossroads = "0.5.3"
 dbus-tokio      = "0.7.6"
-env_logger      = { default-features = false, features = [ "auto-color" ], version = "0.11.12" }
+env_logger      = { default-features = false, version = "0.11.12" }
 futures-channel = "0.3.34"
-futures-util    = { default-features = false, features = [ "std" ], version = "0.3.34" }
-jiff            = { default-features = false, features = [ "tz-system", "tzdb-zoneinfo" ], version = "1.1.0" }
+futures-util    = { default-features = false, version = "0.3.34" }
+jiff            = { default-features = false, version = "1.1.0" }
 log             = "0.4.35"
 num_cpus        = "1.17.0"
-rustix          = { features = [ "fs" ], version = "1.1.6" }
+rustix          = "1.1.6"
 schemars        = "1.2.3"
-serde           = { features = [ "derive" ], version = "1.0.229" }
+serde           = "1.0.229"
 serde_json      = "1.0.154"
 tempfile        = "3.27.0"
 tiny_http       = "0.12.0"
-tokio           = { features = [ "macros", "rt-multi-thread", "signal", "sync", "time" ], version = "1.54.1" }
+tokio           = "1.54.1"
 toml            = "1.2.3"
-yansi           = { features = [ "detect-env", "detect-tty" ], version = "1.0.1" }
+yansi           = "1.0.1"
 
 [workspace.lints.clippy]
 absolute_paths = "deny"
