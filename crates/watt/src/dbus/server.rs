@@ -1,9 +1,6 @@
 use std::{
   fmt::Display,
-  sync::{
-    Arc,
-    Mutex,
-  },
+  sync::Arc,
   time::Duration,
 };
 
@@ -181,20 +178,12 @@ async fn serve(
     &[ppd],
     PowerProfilesInterface::new(state.clone()),
   );
-  crossroads.insert(
-    watt::PATH,
-    &[watt],
-    WattInterface::with_reload(state, reload),
-  );
-  let crossroads = Arc::new(Mutex::new(crossroads));
-  let dispatch = crossroads.clone();
+  crossroads.insert(watt::PATH, &[watt], WattInterface::new(state, reload));
   use dbus::channel::MatchingReceiver as _;
   connection.start_receive(
     MatchRule::new_method_call(),
     Box::new(move |message, connection| {
-      if let Err(error) =
-        dispatch.lock().unwrap().handle_message(message, connection)
-      {
+      if let Err(error) = crossroads.handle_message(message, connection) {
         log::warn!("failed to dispatch D-Bus message: {error:?}");
       }
       true

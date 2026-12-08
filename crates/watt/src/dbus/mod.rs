@@ -42,10 +42,6 @@ pub(crate) fn access_denied(message: impl Into<String>) -> MethodErr {
   ("org.freedesktop.DBus.Error.AccessDenied", message.into()).into()
 }
 
-pub(crate) fn not_supported(message: impl Into<String>) -> MethodErr {
-  ("org.freedesktop.DBus.Error.NotSupported", message.into()).into()
-}
-
 pub(crate) fn caller_from_message(
   message: &Message,
 ) -> Result<auth::Caller, MethodErr> {

@@ -23,18 +23,11 @@ pub(crate) struct Connection {
 impl Connection {
   pub(crate) fn system() -> Result<Self, Error> {
     let (resource, inner) = connection::new_system_sync()?;
-    Ok(Self::spawn(resource, inner))
-  }
-
-  fn spawn(
-    resource: connection::IOResource<SyncConnection>,
-    inner: Arc<SyncConnection>,
-  ) -> Self {
     let resource = tokio::spawn(async move {
       let error = resource.await;
       log::debug!("D-Bus connection closed: {error}");
     });
-    Self { inner, resource }
+    Ok(Self { inner, resource })
   }
 
   pub(crate) fn inner(&self) -> &Arc<SyncConnection> {

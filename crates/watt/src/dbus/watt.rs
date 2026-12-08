@@ -37,7 +37,6 @@ use super::{
   failed,
   invalid_args,
   limits,
-  not_supported,
   ppd::{
     boxed,
     prop_map,
@@ -104,7 +103,7 @@ fn verify_contents(
 #[derive(Clone)]
 pub struct WattInterface {
   state:  Arc<RwLock<DaemonState>>,
-  reload: Option<mpsc::Sender<ReloadRequest>>,
+  reload: mpsc::Sender<ReloadRequest>,
 }
 
 impl HasState for WattInterface {
@@ -118,21 +117,11 @@ pub struct ReloadRequest {
 }
 
 impl WattInterface {
-  pub fn new(state: Arc<RwLock<DaemonState>>) -> Self {
-    Self {
-      state,
-      reload: None,
-    }
-  }
-
-  pub fn with_reload(
+  pub fn new(
     state: Arc<RwLock<DaemonState>>,
     reload: mpsc::Sender<ReloadRequest>,
   ) -> Self {
-    Self {
-      state,
-      reload: Some(reload),
-    }
+    Self { state, reload }
   }
 
   async fn reload(
@@ -140,12 +129,10 @@ impl WattInterface {
     connection: Arc<SyncConnection>,
     caller: Caller,
   ) -> Result<(), MethodErr> {
-    let Some(reload) = &self.reload else {
-      return Err(not_supported("reload is unavailable"));
-    };
     authorize_caller(connection, caller, "dev.notashelf.watt.reload").await?;
     let (response, result) = oneshot::channel();
-    reload
+    self
+      .reload
       .try_send(ReloadRequest { response })
       .map_err(|_| limits("reload is busy"))?;
     result

@@ -1,5 +1,6 @@
 use std::{
   fs::File,
+  future::Future,
   io::{
     self,
     Read as _,
@@ -32,7 +33,10 @@ pub use watt_platform::{
   vm,
 };
 
-use crate::dbus::client::OutputFormat;
+use crate::dbus::client::{
+  self,
+  OutputFormat,
+};
 
 pub mod system;
 
@@ -246,71 +250,65 @@ fn run_config_command(
   format: OutputFormat,
 ) -> misstep::Result<()> {
   command.validate_format(format)?;
-  let runtime = RuntimeBuilder::new_current_thread()
-    .enable_all()
-    .build()
-    .context("failed to build tokio runtime")?;
   match command {
     ConfigCommand::Verify { path, hardware } => {
-      let contents = read_verification_input(&path)?;
-      runtime.block_on(dbus::client::verify_configuration(&contents, hardware))
+      run_dbus_command(async {
+        let contents = read_verification_input(&path)?;
+        client::verify_configuration(&contents, hardware).await
+      })
     },
     ConfigCommand::Active { watch } => {
-      runtime.block_on(dbus::client::print_active_rules(watch, format))
+      run_dbus_command(client::print_active_rules(watch, format))
     },
-    ConfigCommand::Reload => runtime.block_on(dbus::client::reload()),
-    ConfigCommand::Query(query) => runtime.block_on(run_query(query, format)),
+    ConfigCommand::Reload => run_dbus_command(client::reload()),
+    ConfigCommand::Query(query) => {
+      run_dbus_command(async {
+        match query {
+          ConfigQuery::Errors => client::print_errors(format).await,
+          ConfigQuery::Status => client::print_status(format).await,
+          ConfigQuery::Rules => client::print_configured_rules(format).await,
+          ConfigQuery::Capabilities => client::print_capabilities(format).await,
+          ConfigQuery::Settings => client::print_settings(format).await,
+          ConfigQuery::Polling => client::print_polling(format).await,
+        }
+      })
+    },
     ConfigCommand::Profile { command } => {
-      runtime.block_on(run_profile(command, format))
+      match command {
+        ProfileCommand::Get => run_dbus_command(client::get_profile(format)),
+        ProfileCommand::Set { profile } => {
+          run_dbus_command(client::set_profile(&profile))
+        },
+      }
     },
-    ConfigCommand::Show { default } => {
-      runtime.block_on(show_configuration(default))
+    ConfigCommand::Show { default: true } => {
+      let config = config::DaemonConfig::load_from(None)
+        .context("failed to load default config")?;
+      let output = toml::to_string_pretty(&config)
+        .context("failed to serialize config")?;
+      print_output(&output)
+    },
+    ConfigCommand::Show { default: false } => {
+      run_dbus_command(async { print_output(&client::loaded_config().await?) })
     },
     ConfigCommand::Schema => print_schema(),
   }
 }
 
-async fn run_query(
-  query: ConfigQuery,
-  format: OutputFormat,
+fn run_dbus_command(
+  command: impl Future<Output = misstep::Result<()>>,
 ) -> misstep::Result<()> {
-  match query {
-    ConfigQuery::Errors => dbus::client::print_errors(format).await,
-    ConfigQuery::Status => dbus::client::print_status(format).await,
-    ConfigQuery::Rules => dbus::client::print_configured_rules(format).await,
-    ConfigQuery::Capabilities => dbus::client::print_capabilities(format).await,
-    ConfigQuery::Settings => dbus::client::print_settings(format).await,
-    ConfigQuery::Polling => dbus::client::print_polling(format).await,
-  }
-}
-
-async fn run_profile(
-  command: ProfileCommand,
-  format: OutputFormat,
-) -> misstep::Result<()> {
-  match command {
-    ProfileCommand::Get => dbus::client::get_profile(format).await,
-    ProfileCommand::Set { profile } => {
-      dbus::client::set_profile(&profile).await
-    },
-  }
+  let runtime = RuntimeBuilder::new_current_thread()
+    .enable_all()
+    .build()
+    .context("failed to build tokio runtime")?;
+  runtime.block_on(command)
 }
 
 fn print_schema() -> misstep::Result<()> {
   let schema = schemars::schema_for!(config::DaemonConfig);
   let output = serde_json::to_string_pretty(&schema)
     .context("failed to serialize config schema")?;
-  print_output(&output)
-}
-
-async fn show_configuration(default: bool) -> misstep::Result<()> {
-  let output = if default {
-    let config = config::DaemonConfig::load_from(None)
-      .context("failed to load default config")?;
-    toml::to_string_pretty(&config).context("failed to serialize config")?
-  } else {
-    dbus::client::loaded_config().await?
-  };
   print_output(&output)
 }
 
@@ -335,31 +333,4 @@ fn print_output(output: &str) -> misstep::Result<()> {
   let mut stdout = stdout.lock();
   writeln!(stdout, "{output}")?;
   Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-  use super::*;
-
-  #[test]
-  fn generated_schema_is_json_schema() {
-    let schema = schemars::schema_for!(config::DaemonConfig);
-    let value = serde_json::to_value(schema).unwrap();
-
-    assert_eq!(
-      value["$schema"],
-      "https://json-schema.org/draft/2020-12/schema"
-    );
-    assert!(value["properties"]["rule"].is_object());
-    assert!(value["$defs"]["Expression"].is_object());
-  }
-
-  #[test]
-  fn normalized_default_config_round_trips() {
-    let config = config::DaemonConfig::load_from(None).unwrap();
-    let output = toml::to_string_pretty(&config).unwrap();
-    let reparsed: config::DaemonConfig = toml::from_str(&output).unwrap();
-
-    assert_eq!(reparsed, config);
-  }
 }

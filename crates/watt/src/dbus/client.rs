@@ -1,9 +1,6 @@
-use std::{
-  io::{
-    self,
-    Write,
-  },
-  sync::Arc,
+use std::io::{
+  self,
+  Write,
 };
 
 use dbus::{
@@ -16,11 +13,7 @@ use dbus::{
     RefArg,
   },
   message::MatchRule,
-  nonblock::{
-    Proxy,
-    SyncConnection,
-    stdintf::org_freedesktop_dbus::Properties as _,
-  },
+  nonblock::stdintf::org_freedesktop_dbus::Properties as _,
 };
 use futures_util::StreamExt;
 use misstep::{
@@ -68,17 +61,14 @@ impl WattClient {
     })
   }
 
-  fn proxy(&self) -> Proxy<'_, Arc<SyncConnection>> {
-    self.connection.proxy("dev.notashelf.Watt", watt::PATH)
-  }
-
   async fn call<R: ReadAll + 'static>(
     &self,
     method: &str,
     args: impl AppendAll,
   ) -> Result<R, Error> {
     self
-      .proxy()
+      .connection
+      .proxy("dev.notashelf.Watt", watt::PATH)
       .method_call(watt::INTERFACE, method, args)
       .await
   }
