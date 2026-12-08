@@ -106,7 +106,35 @@ fn empty_collection_diagnostic(
 }
 
 fn operator_error(expression: &Expression) -> Option<String> {
-  use Expression::*;
+  use Expression::{
+    All,
+    And,
+    Any,
+    Divide,
+    Equal,
+    FirstAvailableEnergyPerfBias,
+    FirstAvailableEnergyPerformancePreference,
+    FirstAvailableGovernor,
+    FirstAvailablePlatformProfile,
+    IfElse,
+    IsBatteryAvailable,
+    IsChassisType,
+    IsDriverLoaded,
+    IsEnergyPerfBiasAvailable,
+    IsEnergyPerformancePreferenceAvailable,
+    IsGovernorAvailable,
+    IsPlatformProfileAvailable,
+    LessThan,
+    Maximum,
+    Minimum,
+    Minus,
+    MoreThan,
+    Multiply,
+    Not,
+    Or,
+    Plus,
+    Power,
+  };
   match expression {
     Plus { a, b }
     | Minus { a, b }
@@ -394,7 +422,64 @@ fn push_children<'a>(
   pending: &mut Vec<&'a Expression>,
   prune_constant_branches: bool,
 ) {
-  use Expression::*;
+  use Expression::{
+    All,
+    And,
+    Any,
+    BatteryCycles,
+    BatteryCyclesFor,
+    BatteryHealth,
+    BatteryHealthFor,
+    Boolean,
+    CpuCoreCount,
+    CpuFrequencyMaximum,
+    CpuFrequencyMinimum,
+    CpuIdleSeconds,
+    CpuScalingMaximum,
+    CpuTemperature,
+    CpuTemperatureVolatility,
+    CpuUsage,
+    CpuUsageSince,
+    CpuUsageVolatility,
+    Discharging,
+    Divide,
+    Equal,
+    FirstAvailableEnergyPerfBias,
+    FirstAvailableEnergyPerformancePreference,
+    FirstAvailableGovernor,
+    FirstAvailablePlatformProfile,
+    FrequencyAvailable,
+    HourOfDay,
+    IfElse,
+    IsBatteryAvailable,
+    IsChassisType,
+    IsDriverLoaded,
+    IsEnergyPerfBiasAvailable,
+    IsEnergyPerformancePreferenceAvailable,
+    IsGovernorAvailable,
+    IsPlatformProfileAvailable,
+    IsUnset,
+    LessThan,
+    LidClosed,
+    List,
+    LoadAverageSince,
+    Maximum,
+    Minimum,
+    Minus,
+    MoreThan,
+    Multiply,
+    Not,
+    Number,
+    Or,
+    Plus,
+    Power,
+    PowerProfilePreference,
+    PowerSupplyCharge,
+    PowerSupplyDischargeRate,
+    String,
+    TurboAvailable,
+    VirtualMachine,
+  };
   match expression {
     IsGovernorAvailable { value }
     | IsEnergyPerformancePreferenceAvailable { value }
@@ -426,7 +511,7 @@ fn push_children<'a>(
     | And { a, b }
     | Or { a, b } => pending.extend([a.as_ref(), b.as_ref()]),
     Equal { a, b, leeway } => {
-      pending.extend([a.as_ref(), b.as_ref(), leeway.as_ref()])
+      pending.extend([a.as_ref(), b.as_ref(), leeway.as_ref()]);
     },
     IfElse {
       condition,
@@ -590,8 +675,8 @@ mod tests {
       );
     }
     load_rule(
-      r#"if={all=['?discharging',{value={maximum=[1,2]},is-more-than=0}]}
-cpu.governor={first-available-governor=['powersave',{if='?discharging',then='schedutil'}]}"#,
+      r"if={all=['?discharging',{value={maximum=[1,2]},is-more-than=0}]}
+cpu.governor={first-available-governor=['powersave',{if='?discharging',then='schedutil'}]}",
     )
     .unwrap();
   }
@@ -622,8 +707,8 @@ cpu.governor={first-available-governor=['powersave',{if='?discharging',then='sch
       assert!(error.contains("since"), "{error}");
     }
     load_rule(
-      r#"if={value={cpu-usage-since='1s'},is-more-than=5}
-cpu.frequency-mhz-minimum={load-average-since={if='?discharging',then='1s',else='5m'}}"#,
+      r"if={value={cpu-usage-since='1s'},is-more-than=5}
+cpu.frequency-mhz-minimum={load-average-since={if='?discharging',then='1s',else='5m'}}",
     )
     .unwrap();
   }

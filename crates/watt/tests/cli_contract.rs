@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 mod support;
 
 use std::{
@@ -31,7 +33,7 @@ async fn query(daemon: &Harness, arguments: &[&str]) -> Value {
     .expect("CLI did not return one JSON record")
 }
 
-fn denied(output: Output) {
+fn denied(output: &Output) {
   assert!(!output.status.success(), "denied mutation reported success");
   assert!(String::from_utf8_lossy(&output.stderr).contains("AccessDenied"));
 }
@@ -134,9 +136,9 @@ async fn cli_mutations_report_access_denied_and_accept_authorized_requests() {
   daemon.wait_file(GOVERNOR, "performance").await;
   daemon.config(&rule("authorized", "cpu.governor = 'schedutil'"));
   daemon.allowed.store(false, Ordering::SeqCst);
-  denied(daemon.cli(&["config", "reload"]).await);
+  denied(&daemon.cli(&["config", "reload"]).await);
   denied(
-    daemon
+    &daemon
       .cli(&["config", "profile", "set", "performance"])
       .await,
   );
@@ -182,7 +184,7 @@ async fn cli_rejects_non_query_json_and_reports_a_missing_bus() {
   }
   let output = daemon.cli(&["config", "--json", "profile", "get"]).await;
   assert!(!output.status.success());
-  assert!(output.stdout.is_empty());
+  assert_eq!(output.stdout, [] as [u8; 0]);
   for arguments in [
     vec!["config", "--json", "reload"],
     vec!["config", "--json", "profile", "set", "performance"],

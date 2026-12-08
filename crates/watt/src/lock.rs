@@ -84,6 +84,11 @@ impl ops::DerefMut for LockFile {
 }
 
 impl Drop for LockFile {
+  #[expect(
+    clippy::panic,
+    reason = "Unlock failure violates the guard's contract and cannot be \
+              returned from Drop"
+  )]
   fn drop(&mut self) {
     // Release the lock even if a duplicated file handle outlives the guard.
     if let Err(error) = self.lock.unlock()
@@ -95,10 +100,18 @@ impl Drop for LockFile {
 }
 
 impl LockFile {
+  #[must_use]
   pub fn path(&self) -> &Path {
     &self.path
   }
 
+  /// Acquires an exclusive lock and writes the current process ID to it.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`LockFileError`] if the file is already locked, or if creating
+  /// the directory, opening or locking the file, or updating the stored
+  /// process ID fails.
   pub fn acquire(lock_path: &Path) -> Result<Self, LockFileError> {
     if let Some(parent) = lock_path.parent()
       && !parent.exists()
@@ -122,9 +135,9 @@ impl LockFile {
         })?;
     }
 
-    #[allow(clippy::suspicious_open_options)]
     let mut lock = OpenOptions::new()
       .create(true)
+      .truncate(false)
       .read(true)
       .write(true)
       .mode(0o600)
@@ -188,7 +201,7 @@ impl LockFile {
       }
     })?;
 
-    Ok(LockFile {
+    Ok(Self {
       lock,
       path: lock_path.to_owned(),
     })

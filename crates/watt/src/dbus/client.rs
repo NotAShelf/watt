@@ -74,6 +74,16 @@ impl WattClient {
   }
 }
 
+/// Verifies configuration with the running daemon and prints its diagnostics.
+///
+/// # Errors
+///
+/// Returns an error if the D-Bus request fails or verification reports error
+/// diagnostics.
+#[expect(
+  clippy::print_stderr,
+  reason = "configuration diagnostics are CLI output, not log messages"
+)]
 pub async fn verify_configuration(
   contents: &str,
   hardware: bool,
@@ -94,6 +104,12 @@ pub async fn verify_configuration(
   Ok(())
 }
 
+/// Fetches the running daemon's loaded configuration.
+///
+/// # Errors
+///
+/// Returns an error if the D-Bus request fails, including if the loaded
+/// configuration exceeds the daemon's 1 MiB response limit.
 pub async fn loaded_config() -> misstep::Result<String> {
   let client = WattClient::connect()?;
   let (config,): (String,) = client
@@ -103,6 +119,12 @@ pub async fn loaded_config() -> misstep::Result<String> {
   Ok(config)
 }
 
+/// Requests a configuration reload from the running daemon.
+///
+/// # Errors
+///
+/// Returns an error if the D-Bus request fails, the daemon rejects the
+/// request, or reloading the configuration fails.
 pub async fn reload() -> misstep::Result<()> {
   let client = WattClient::connect()?;
   let (): () = client
@@ -112,6 +134,12 @@ pub async fn reload() -> misstep::Result<()> {
   Ok(())
 }
 
+/// Prints the daemon's recent errors.
+///
+/// # Errors
+///
+/// Returns an error if the D-Bus request fails or the output cannot be
+/// written.
 pub async fn print_errors(format: OutputFormat) -> misstep::Result<()> {
   let client = WattClient::connect()?;
   let (errors,): (Vec<String>,) = client
@@ -128,6 +156,12 @@ pub async fn print_errors(format: OutputFormat) -> misstep::Result<()> {
   Ok(())
 }
 
+/// Prints the daemon's current status.
+///
+/// # Errors
+///
+/// Returns an error if the D-Bus request fails or the output cannot be
+/// written.
 pub async fn print_status(format: OutputFormat) -> misstep::Result<()> {
   let client = WattClient::connect()?;
   let (status,): (PropMap,) = client
@@ -137,6 +171,12 @@ pub async fn print_status(format: OutputFormat) -> misstep::Result<()> {
   print_payload(prop_map_json(&status), format)
 }
 
+/// Prints the daemon's configured rules and their priorities.
+///
+/// # Errors
+///
+/// Returns an error if the D-Bus request fails or the output cannot be
+/// written.
 pub async fn print_configured_rules(
   format: OutputFormat,
 ) -> misstep::Result<()> {
@@ -159,6 +199,12 @@ pub async fn print_configured_rules(
   Ok(())
 }
 
+/// Prints the CPU and device capabilities reported by the daemon.
+///
+/// # Errors
+///
+/// Returns an error if either D-Bus request fails or the output cannot be
+/// written.
 pub async fn print_capabilities(format: OutputFormat) -> misstep::Result<()> {
   let client = WattClient::connect()?;
   let (cpus,): (Vec<PropMap>,) = client
@@ -178,6 +224,12 @@ pub async fn print_capabilities(format: OutputFormat) -> misstep::Result<()> {
   )
 }
 
+/// Prints details of the settings applied by the daemon.
+///
+/// # Errors
+///
+/// Returns an error if the D-Bus request fails or the output cannot be
+/// written.
 pub async fn print_settings(format: OutputFormat) -> misstep::Result<()> {
   let client = WattClient::connect()?;
   let (settings,): (Vec<PropMap>,) = client
@@ -190,6 +242,12 @@ pub async fn print_settings(format: OutputFormat) -> misstep::Result<()> {
   )
 }
 
+/// Prints the daemon's polling diagnostics.
+///
+/// # Errors
+///
+/// Returns an error if the D-Bus request fails or the output cannot be
+/// written.
 pub async fn print_polling(format: OutputFormat) -> misstep::Result<()> {
   let client = WattClient::connect()?;
   let (polling,): (PropMap,) = client
@@ -199,6 +257,12 @@ pub async fn print_polling(format: OutputFormat) -> misstep::Result<()> {
   print_payload(prop_map_json(&polling), format)
 }
 
+/// Prints the active power profile.
+///
+/// # Errors
+///
+/// Returns an error if the D-Bus property read fails or the output cannot be
+/// written.
 pub async fn get_profile(format: OutputFormat) -> misstep::Result<()> {
   let connection =
     Connection::system().context("failed to connect to the system D-Bus")?;
@@ -214,6 +278,12 @@ pub async fn get_profile(format: OutputFormat) -> misstep::Result<()> {
   Ok(())
 }
 
+/// Requests a change to the active power profile.
+///
+/// # Errors
+///
+/// Returns an error if the D-Bus property write fails, including if the
+/// daemon rejects the profile or cannot save the preference.
 pub async fn set_profile(profile: &str) -> misstep::Result<()> {
   let connection =
     Connection::system().context("failed to connect to the system D-Bus")?;
@@ -293,10 +363,16 @@ fn refarg_json(value: &dyn RefArg) -> Value {
           .unwrap_or_default(),
       )
     },
-    _ => Value::Null,
+    ArgType::Invalid => Value::Null,
   }
 }
 
+/// Prints active rules and, in watch mode, prints changes as they occur.
+///
+/// # Errors
+///
+/// Returns an error if the D-Bus query or watch subscription fails, the
+/// watch stream closes, or the output cannot be written.
 pub async fn print_active_rules(
   watch: bool,
   format: OutputFormat,

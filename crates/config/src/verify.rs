@@ -34,6 +34,7 @@ mod hardware;
 pub use expressions::visit_rule_duration_windows;
 
 /// Parses a duration from a string expression that needs no telemetry.
+#[must_use]
 pub fn constant_duration(expression: &Expression) -> Option<Duration> {
   let constants::Constant::String(value) =
     constants::analyze(expression).ok()?
@@ -102,7 +103,11 @@ impl fmt::Display for Diagnostic {
   }
 }
 
-/// Logs warning diagnostics and fails with every error diagnostic.
+/// Logs warning diagnostics.
+///
+/// # Errors
+///
+/// Returns a single error containing all diagnostics with error severity.
 pub fn report(diagnostics: Vec<Diagnostic>) -> misstep::Result<()> {
   let (errors, warnings): (Vec<_>, Vec<_>) = diagnostics
     .into_iter()
@@ -191,6 +196,7 @@ impl DaemonConfig {
     diagnostics
   }
 
+  #[must_use]
   pub fn verify_rule_identities(&self) -> Vec<Diagnostic> {
     let mut names = HashMap::new();
     let mut priorities = HashMap::new();
@@ -239,6 +245,8 @@ fn verify_vm_modes(rule: &Rule, diagnostics: &mut Vec<Diagnostic>) {
 }
 
 fn verify_device_numbers(rule: &Rule, diagnostics: &mut Vec<Diagnostic>) {
+  type Limit = (u64, fn(u64) -> bool);
+
   let resume_latency =
     rule
       .cpu
@@ -250,7 +258,6 @@ fn verify_device_numbers(rule: &Rule, diagnostics: &mut Vec<Diagnostic>) {
           Ok(constants::Constant::String("n/a"))
         )
       });
-  type Limit = (u64, fn(u64) -> bool);
   let fields: [(&str, Option<&Expression>, Option<Limit>); 8] = [
     (
       "cpu.dma-latency-us",
@@ -363,6 +370,65 @@ fn expression_type_bounded(
   expression: &Expression,
   depth: usize,
 ) -> Option<&'static str> {
+  use Expression::{
+    All,
+    And,
+    Any,
+    BatteryCycles,
+    BatteryCyclesFor,
+    BatteryHealth,
+    BatteryHealthFor,
+    Boolean,
+    CpuCoreCount,
+    CpuFrequencyMaximum,
+    CpuFrequencyMinimum,
+    CpuIdleSeconds,
+    CpuScalingMaximum,
+    CpuTemperature,
+    CpuTemperatureVolatility,
+    CpuUsage,
+    CpuUsageSince,
+    CpuUsageVolatility,
+    Discharging,
+    Divide,
+    Equal,
+    FirstAvailableEnergyPerfBias,
+    FirstAvailableEnergyPerformancePreference,
+    FirstAvailableGovernor,
+    FirstAvailablePlatformProfile,
+    FrequencyAvailable,
+    HourOfDay,
+    IfElse,
+    IsBatteryAvailable,
+    IsChassisType,
+    IsDriverLoaded,
+    IsEnergyPerfBiasAvailable,
+    IsEnergyPerformancePreferenceAvailable,
+    IsGovernorAvailable,
+    IsPlatformProfileAvailable,
+    IsUnset,
+    LessThan,
+    LidClosed,
+    List,
+    LoadAverageSince,
+    Maximum,
+    Minimum,
+    Minus,
+    MoreThan,
+    Multiply,
+    Not,
+    Number,
+    Or,
+    Plus,
+    Power,
+    PowerProfilePreference,
+    PowerSupplyCharge,
+    PowerSupplyDischargeRate,
+    String,
+    TurboAvailable,
+    VirtualMachine,
+  };
+
   if depth >= 64 {
     return None;
   }
@@ -371,7 +437,6 @@ fn expression_type_bounded(
   {
     return Some(kind);
   }
-  use Expression::*;
   match expression {
     Boolean(_)
     | IsGovernorAvailable { .. }
@@ -583,7 +648,7 @@ fn verify_bounds<T: Copy + PartialOrd + fmt::Display>(
     match convert(expression.as_ref()) {
       Ok(value) => *bound = value,
       Err(error) => {
-        diagnostics.push(Diagnostic::error(rule, field, error.to_string()))
+        diagnostics.push(Diagnostic::error(rule, field, error.to_string()));
       },
     }
   }
@@ -692,6 +757,10 @@ fn shadow_candidate(rule: &Rule, diagnostics: &[Diagnostic]) -> bool {
 
 // Dynamic selectors can select different devices, so selectors must be
 // identical.
+#[expect(
+  clippy::case_sensitive_file_extension_comparisons,
+  reason = "The suffix identifies a case-sensitive config field, not a file"
+)]
 fn actions_cover(higher: &Rule, lower: &Rule) -> bool {
   let higher_fields: HashMap<_, _> =
     expressions::rule_expressions(higher).collect();
@@ -718,7 +787,7 @@ fn same_selectors(a: &Rule, b: &Rule) -> bool {
   selectors(a) == selectors(b)
 }
 
-fn selectors(rule: &Rule) -> [&Option<Expression>; 6] {
+const fn selectors(rule: &Rule) -> [&Option<Expression>; 6] {
   [
     &rule.cpu.for_,
     &rule.disk.for_,

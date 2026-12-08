@@ -8,5 +8,5 @@ pub mod uncore;
 pub mod usb;
 pub mod vm;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "fixtures"))]
 pub mod test_support;

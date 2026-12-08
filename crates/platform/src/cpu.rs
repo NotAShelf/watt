@@ -117,7 +117,8 @@ pub struct CpuStat {
 }
 
 impl CpuStat {
-  pub fn total(&self) -> u64 {
+  #[must_use]
+  pub const fn total(&self) -> u64 {
     self.user
       + self.nice
       + self.system
@@ -128,13 +129,19 @@ impl CpuStat {
       + self.steal
   }
 
-  pub fn idle(&self) -> u64 {
+  #[must_use]
+  pub const fn idle(&self) -> u64 {
     self.idle + self.iowait
   }
 
   /// Calculates usage based on delta between this stat and a previous stat.
   /// This gives the current CPU usage percentage over the time interval.
-  pub fn usage_delta(&self, previous: &CpuStat) -> f64 {
+  #[must_use]
+  #[expect(
+    clippy::cast_precision_loss,
+    reason = "CPU tick deltas are u64 and usage is an approximate ratio"
+  )]
+  pub fn usage_delta(&self, previous: &Self) -> f64 {
     let total_delta = self.total().saturating_sub(previous.total()) as f64;
     let idle_delta = self.idle().saturating_sub(previous.idle()) as f64;
 
@@ -202,6 +209,9 @@ pub type CpuInventory = fs::Inventory<Cpu>;
 
 impl CpuInventory {
   /// Reads CPU capabilities and telemetry without changing hardware settings.
+  ///
+  /// # Errors
+  ///
   /// Returns an error if discovery fails or every CPU scan fails.
   pub fn scan() -> misstep::Result<Self> {
     const PATH: &str = "/sys/devices/system/cpu";
@@ -234,7 +244,12 @@ impl CpuInventory {
       // Fall back only when sysfs is unavailable. An empty CPU directory can
       // legitimately occur while every CPU is offline during hotplug.
       log::warn!("no CPUs found in sysfs, using logical CPU count fallback");
-      numbers.extend(0..num_cpus::get() as u32);
+      #[expect(
+        clippy::cast_possible_truncation,
+        reason = "Linux's logical CPU count fits in u32"
+      )]
+      let logical_cpus = num_cpus::get() as u32;
+      numbers.extend(0..logical_cpus);
     }
 
     let cache = CpuScanCache::default();
@@ -264,6 +279,7 @@ impl CpuInventory {
 impl Cpu {
   /// Returns current CPU usage based on delta from previous reading.
   /// Returns 0.0 on first reading when no previous stat is available.
+  #[must_use]
   pub fn current_usage(&self) -> f64 {
     self
       .previous_stat
@@ -272,7 +288,11 @@ impl Cpu {
   }
 
   /// Get all CPUs, logging failures from partial discovery.
-  pub fn all() -> misstep::Result<Vec<Cpu>> {
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if discovery fails or every CPU scan fails.
+  pub fn all() -> misstep::Result<Vec<Self>> {
     CpuInventory::scan()?.into_devices("CPU")
   }
 
@@ -316,15 +336,15 @@ impl Cpu {
   }
 
   pub(crate) fn cpufreq_path(&self, attribute: &str) -> PathBuf {
-    match &self.policy {
-      Some(policy) => policy.path.join(attribute),
-      None => {
+    self.policy.as_ref().map_or_else(
+      || {
         fs::path(format!(
           "/sys/devices/system/cpu/cpu{number}/cpufreq/{attribute}",
           number = self.number,
         ))
       },
-    }
+      |policy| policy.path.join(attribute),
+    )
   }
 
   fn scan_cpufreq_control(
@@ -468,6 +488,12 @@ impl Cpu {
     Ok(())
   }
 
+  /// Sets the scaling governor for this CPU's frequency policy.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the governor is unavailable, the control cannot be
+  /// accessed, or the kernel does not retain the requested value.
   pub fn set_governor(&mut self, governor: &str) -> misstep::Result<()> {
     self.validate_available(
       "governor",
@@ -494,6 +520,13 @@ impl Cpu {
     Ok(())
   }
 
+  /// Sets this CPU's energy performance preference (EPP).
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if [`Self::validate_epp`] rejects the value, the control
+  /// cannot be accessed, or readback does not match the requested value or a
+  /// supported driver translation.
   pub fn set_epp(&mut self, epp: &str) -> misstep::Result<()> {
     self.validate_epp(epp)?;
     let numeric = epp.parse::<u8>().ok().map(|value| value.to_string());
@@ -536,8 +569,8 @@ impl Cpu {
     bail!("CPU EPP did not retain '{epp}'; observed '{observed}'");
   }
 
-  /// intel_pstate reports a preference name instead of the raw EPP only when
-  /// the raw value equals that preference. The balance_performance value is
+  /// `intel_pstate` reports a preference name instead of the raw EPP only when
+  /// the raw value equals that preference. The `balance_performance` value is
   /// model-specific, so it may stand for any value without a fixed name.
   fn accepts_epp_translation(&self, requested: &str, observed: &str) -> bool {
     let Ok(requested) = requested.parse::<u8>() else {
@@ -558,6 +591,12 @@ impl Cpu {
       && self.available_epps.iter().any(|value| value == observed)
   }
 
+  /// Checks whether this CPU accepts the requested EPP.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the preference name is unavailable, or if a numeric
+  /// preference is outside `0..=255` or lacks a supported P-State EPP control.
   pub fn validate_epp(&self, epp: &str) -> misstep::Result<()> {
     if let Ok(value) = epp.parse::<u16>() {
       let supported = self.policy.as_ref().is_some_and(|policy| {
@@ -566,7 +605,7 @@ impl Cpu {
           Some("intel_pstate" | "amd-pstate-epp")
         )
       });
-      if value <= u8::MAX as u16 && supported && self.epp.is_some() {
+      if u8::try_from(value).is_ok() && supported && self.epp.is_some() {
         return Ok(());
       }
       bail!(
@@ -582,6 +621,12 @@ impl Cpu {
     )
   }
 
+  /// Sets this CPU's energy performance bias (EPB).
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the bias is unavailable, the control cannot be
+  /// accessed, or the kernel does not retain the requested value.
   pub fn set_epb(&mut self, epb: &str) -> misstep::Result<()> {
     self.validate_available(
       "EPB value",
@@ -607,6 +652,12 @@ impl Cpu {
     Ok(())
   }
 
+  /// Sets this CPU's `PM QoS` resume latency in microseconds.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the control is missing, cannot be accessed, or does
+  /// not retain the requested value.
   pub fn set_pm_qos_resume_latency_us(
     &self,
     latency: &str,
@@ -653,18 +704,37 @@ impl Cpu {
     Ok(())
   }
 
+  /// Sets the system-wide minimum Intel P-State performance percentage.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the control cannot be accessed or does not retain
+  /// the requested percentage.
   pub fn set_pstate_min_performance_percent(
     percent: u8,
   ) -> misstep::Result<()> {
     Self::set_pstate_performance_percent("min_perf_pct", "minimum", percent)
   }
 
+  /// Sets the system-wide maximum Intel P-State performance percentage.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the control cannot be accessed or does not retain
+  /// the requested percentage.
   pub fn set_pstate_max_performance_percent(
     percent: u8,
   ) -> misstep::Result<()> {
     Self::set_pstate_performance_percent("max_perf_pct", "maximum", percent)
   }
 
+  /// Sets CPU boost through the global control or the selected policy controls.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if no boost control is available or any selected
+  /// control cannot be accessed or does not retain the requested state.
+  /// Other selected controls may still have been updated.
   pub fn set_turbo<'a>(
     on: bool,
     cpus: impl Iterator<Item = &'a Self>,
@@ -674,6 +744,13 @@ impl Cpu {
       .write(on)
   }
 
+  /// Reports whether boost is enabled on all selected controls, or returns
+  /// `None` if no boost control is available.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if a selected boost control cannot be read or contains
+  /// a value other than `0` or `1`.
   pub fn turbo<'a>(
     cpus: impl Iterator<Item = &'a Self>,
   ) -> misstep::Result<Option<bool>> {
@@ -683,7 +760,7 @@ impl Cpu {
   }
 }
 
-#[derive(Default, Debug, Clone, PartialEq)]
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub struct Delta {
   pub governor:                      Option<fs::Setting<String>>,
@@ -722,6 +799,13 @@ impl Delta {
     }
   }
 
+  /// Applies the configured settings to this CPU and its frequency policy.
+  ///
+  /// # Errors
+  ///
+  /// Reports failures for invalid or unsupported settings, including invalid
+  /// frequency bounds, and controls that cannot be updated or verified.
+  /// Other settings may still have been applied.
   pub fn apply(&self, cpu: &mut Cpu) -> misstep::Result<()> {
     combine_failures([
       self
@@ -753,7 +837,7 @@ impl Delta {
   }
 }
 
-#[derive(Default, Debug, Clone, PartialEq)]
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub struct GlobalDelta {
   pub turbo:                          Option<fs::Setting<bool>>,
@@ -770,6 +854,12 @@ fs::impl_delta!(GlobalDelta {
 });
 
 impl GlobalDelta {
+  /// Applies system-wide Intel P-State, boost, and CPU DMA latency settings.
+  ///
+  /// # Errors
+  ///
+  /// Reports failures from unavailable controls or settings that cannot be
+  /// applied. Other settings may still have been applied.
   pub fn apply<'a>(
     &self,
     cpus: impl Iterator<Item = &'a Cpu>,
@@ -814,6 +904,13 @@ pub struct DmaLatency {
 }
 
 impl DmaLatency {
+  /// Holds a CPU DMA latency request in microseconds, or releases it with
+  /// `None`.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if `/dev/cpu_dma_latency` cannot be opened or written.
+  /// An existing request remains active on failure.
   pub fn apply(&mut self, latency_us: Option<i32>) -> misstep::Result<()> {
     if self.current == latency_us {
       return Ok(());
@@ -1103,7 +1200,7 @@ vendor : second vendor",
 
     assert!(is_permission_denied(&cpu.set_epp("123").unwrap_err()));
     assert_eq!(cpu.epp, original);
-    assert!(fs::applied_settings().is_empty());
+    assert_eq!(fs::applied_settings(), []);
     assert_eq!(fs::read(&path).unwrap(), original);
     assert_eq!(fixture.write_count(&path), 1);
   }
@@ -1120,7 +1217,7 @@ vendor : second vendor",
 
     assert!(is_permission_denied(&cpu.set_epp("123").unwrap_err()));
     assert_eq!(cpu.epp, original);
-    assert!(fs::applied_settings().is_empty());
+    assert_eq!(fs::applied_settings(), []);
     assert_eq!(fixture.write_count(&path), 0);
   }
 
@@ -1164,7 +1261,7 @@ vendor : second vendor",
     fixture.write(&path, "power");
     fs::begin_settings_iteration();
     assert!(fs::restore_unmanaged_settings().is_empty());
-    assert!(fs::applied_settings().is_empty());
+    assert_eq!(fs::applied_settings(), []);
     assert_eq!(fs::read(&path).unwrap().as_deref(), Some("power"));
   }
 

@@ -83,7 +83,7 @@ fn cpu_history(samples: &[(u64, f64, Option<f64>)]) -> (System, Instant) {
       .iter()
       .map(|&(age, usage, temperature)| {
         CpuLog {
-          at: now - Duration::from_secs(age),
+          at: now.checked_sub(Duration::from_secs(age)).unwrap(),
           usage,
           temperature,
           load_average: 0.0,
@@ -212,7 +212,12 @@ fn polling_accounts_for_battery_discharge_rate() {
 fn polling_lengthens_after_cpu_inactivity() {
   let (system, now) = cpu_history(&[(1, 0.01, None), (0, 0.01, None)]);
   assert_eq!(
-    compute_poll_delay(&system, None, now - Duration::from_secs(120), now),
+    compute_poll_delay(
+      &system,
+      None,
+      now.checked_sub(Duration::from_secs(120)).unwrap(),
+      now,
+    ),
     Duration::from_secs(10)
   );
   assert_eq!(

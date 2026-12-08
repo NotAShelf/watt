@@ -52,7 +52,7 @@ fn usage_windows_select_default_rules_with_sparse_samples() {
       .into_iter()
       .map(|(age, usage)| {
         CpuLog {
-          at: now - Duration::from_secs(age),
+          at: now.checked_sub(Duration::from_secs(age)).unwrap(),
           usage,
           temperature: Some(50.0),
           load_average: usage * 2.0,

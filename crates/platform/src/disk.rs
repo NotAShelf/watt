@@ -49,6 +49,11 @@ impl fmt::Display for Disk {
 pub type DiskInventory = fs::Inventory<Disk>;
 
 impl DiskInventory {
+  /// Discovers non-removable disks and records individual scan failures.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if `/sys/block` is missing or cannot be opened.
   pub fn scan() -> misstep::Result<Self> {
     let entries = fs::read_dir(BLOCK_PATH)?
       .context("block-device inventory directory is unavailable")?;
@@ -57,11 +62,17 @@ impl DiskInventory {
 }
 
 impl Disk {
+  /// Lists non-removable disks, logging any partial discovery failures.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the inventory directory is unavailable or discovery
+  /// reports failures without finding any disks.
   pub fn all() -> misstep::Result<Vec<Self>> {
     DiskInventory::scan()?.into_devices("disk")
   }
 
-  fn scan(entry: DirEntry) -> misstep::Result<Option<Self>> {
+  fn scan(entry: &DirEntry) -> misstep::Result<Option<Self>> {
     let name = entry.file_name().to_string_lossy().into_owned();
     if name.starts_with("loop") {
       return Ok(None);
@@ -78,20 +89,40 @@ impl Disk {
     Ok(Some(Self { name, path }))
   }
 
+  /// Sets this disk's I/O scheduler.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the scheduler control cannot be updated.
   pub fn set_scheduler(&self, value: &str) -> misstep::Result<()> {
     fs::write(self.path.join("queue/scheduler"), value)
       .with_context(|| format!("failed to set scheduler for {self}"))
   }
 
+  /// Sets this disk's read-ahead size in KiB.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the read-ahead control cannot be updated.
   pub fn set_readahead_kib(&self, value: u64) -> misstep::Result<()> {
     fs::write(self.path.join("queue/read_ahead_kb"), &value.to_string())
       .with_context(|| format!("failed to set readahead for {self}"))
   }
 
+  /// Sets this disk's Advanced Power Management level through `hdparm`.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if `hdparm` cannot be run or exits unsuccessfully.
   pub fn set_apm(&self, value: u8) -> misstep::Result<()> {
     run_hdparm(self, format!("-B{value}"))
   }
 
+  /// Sets this disk's spin-down timeout using the `hdparm -S` encoding.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if `hdparm` cannot be run or exits unsuccessfully.
   pub fn set_spindown(&self, value: u8) -> misstep::Result<()> {
     run_hdparm(self, format!("-S{value}"))
   }
@@ -113,6 +144,12 @@ fn run_hdparm(disk: &Disk, option: String) -> misstep::Result<()> {
 }
 
 /// Returns the canonical policy controls for internal, non-hotplug SATA hosts.
+///
+/// # Errors
+///
+/// Returns an error if SCSI hosts cannot be enumerated, a host or policy
+/// path cannot be resolved for a reason other than being absent, or an AHCI
+/// port command cannot be read or parsed.
 pub fn alpm_paths() -> misstep::Result<Vec<PathBuf>> {
   let Some(entries) = fs::read_dir("/sys/class/scsi_host")? else {
     return Ok(Vec::new());
@@ -145,6 +182,12 @@ pub fn alpm_paths() -> misstep::Result<Vec<PathBuf>> {
   Ok(paths)
 }
 
+/// Sets the SATA link power management policy on eligible hosts.
+///
+/// # Errors
+///
+/// Returns the first error from [`alpm_paths`] or from updating a policy
+/// control. Policies updated before the failure remain changed.
 pub fn set_alpm(policy: &str) -> misstep::Result<()> {
   for path in alpm_paths()? {
     fs::write(&path, policy).with_context(|| {
@@ -156,6 +199,9 @@ pub fn set_alpm(policy: &str) -> misstep::Result<()> {
 }
 
 fn is_external_sata_port(host_path: &Path) -> misstep::Result<bool> {
+  const HOTPLUG_CAPABLE_PORT: u64 = 1 << 18;
+  const EXTERNAL_SATA_PORT: u64 = 1 << 21;
+
   let Some(value) = fs::read(host_path.join("ahci_port_cmd"))? else {
     return Ok(false);
   };
@@ -167,13 +213,10 @@ fn is_external_sata_port(host_path: &Path) -> misstep::Result<bool> {
     )
   })?;
 
-  const HOTPLUG_CAPABLE_PORT: u64 = 1 << 18;
-  const EXTERNAL_SATA_PORT: u64 = 1 << 21;
-
   Ok(port_cmd & (HOTPLUG_CAPABLE_PORT | EXTERNAL_SATA_PORT) != 0)
 }
 
-#[derive(Default, Debug, Clone, PartialEq)]
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub struct Delta {
   pub scheduler:     Option<fs::Setting<String>>,
@@ -190,6 +233,12 @@ fs::impl_delta!(Delta {
 });
 
 impl Delta {
+  /// Applies the configured settings to this disk.
+  ///
+  /// # Errors
+  ///
+  /// Returns the first error from updating a queue control or running
+  /// `hdparm`. Earlier settings may already have been applied.
   pub fn apply(&self, disk: &Disk) -> misstep::Result<()> {
     if let Some(setting) = &self.scheduler {
       setting.apply(|value| disk.set_scheduler(value))?;
@@ -208,7 +257,7 @@ impl Delta {
   }
 }
 
-#[derive(Default, Debug, Clone, PartialEq)]
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub struct GlobalDelta {
   pub alpm: Option<fs::Setting<String>>,
@@ -217,6 +266,11 @@ pub struct GlobalDelta {
 fs::impl_delta!(GlobalDelta { alpm });
 
 impl GlobalDelta {
+  /// Applies the configured SATA link power management policy, if any.
+  ///
+  /// # Errors
+  ///
+  /// Propagates discovery and write failures from [`set_alpm`].
   pub fn apply(&self) -> misstep::Result<()> {
     if let Some(setting) = &self.alpm {
       setting.apply(|value| set_alpm(value))?;

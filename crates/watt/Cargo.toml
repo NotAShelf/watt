@@ -6,6 +6,9 @@ edition.workspace      = true
 rust-version.workspace = true
 license.workspace      = true
 repository.workspace   = true
+readme.workspace       = true
+keywords.workspace     = true
+categories.workspace   = true
 
 [features]
 default = [  ]
@@ -35,7 +38,7 @@ yansi                     = { workspace = true, features = [ "detect-env", "dete
 
 [dev-dependencies]
 rustix        = { workspace = true, features = [ "fs" ] }
-watt-platform = { workspace = true, features = [ "test-support" ] }
+watt-platform = { workspace = true, features = [ "fixtures" ] }
 
 [lints]
 workspace = true

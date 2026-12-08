@@ -30,7 +30,10 @@ use std::{
     VecDeque,
   },
   fs as stdfs,
-  hash::Hash,
+  hash::{
+    BuildHasher,
+    Hash,
+  },
   mem,
   path::Path,
   sync::Arc,
@@ -82,17 +85,18 @@ fn find_battery<'a>(
   power_supplies
     .iter()
     .find(|ps| ps.name == name && ps.is_system_battery())
-    .map(|arc| arc.as_ref())
+    .map(std::convert::AsRef::as_ref)
 }
 
 /// Find all non-peripheral battery power supplies.
-pub fn find_batteries(
-  power_supplies: &HashSet<Arc<power_supply::PowerSupply>>,
+#[must_use]
+pub fn find_batteries<S: BuildHasher>(
+  power_supplies: &HashSet<Arc<power_supply::PowerSupply>, S>,
 ) -> Vec<&power_supply::PowerSupply> {
   power_supplies
     .iter()
     .filter(|ps| ps.is_system_battery())
-    .map(|arc| arc.as_ref())
+    .map(std::convert::AsRef::as_ref)
     .collect()
 }
 
@@ -154,13 +158,13 @@ pub struct CpusDelta {
   #[serde(skip_serializing_if = "is_default")]
   pub pstate_max_performance_percent: Option<Expression>,
 
-  /// Set the system-wide PM QoS DMA latency request in microseconds.
+  /// Set the system-wide PM `QoS` DMA latency request in microseconds.
   ///
   /// Type: `i32`.
   #[serde(skip_serializing_if = "is_default")]
   pub dma_latency_us: Option<Expression>,
 
-  /// Set per-CPU PM QoS resume latency in microseconds, or `n/a`.
+  /// Set per-CPU PM `QoS` resume latency in microseconds, or `n/a`.
   ///
   /// Type: `u32 | String`.
   #[serde(skip_serializing_if = "is_default")]
@@ -168,6 +172,12 @@ pub struct CpusDelta {
 }
 
 impl CpusDelta {
+  /// Evaluates the settings for selected CPUs and the global CPU settings.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if `cpu.for` fails to evaluate to a list of valid CPU
+  /// numbers, or if a setting fails to evaluate or yields an invalid value.
   pub fn eval(&self, state: &EvalState<'_, '_>) -> CpuEvalResult {
     let cpus = self.selected_cpus(state)?;
     let mut deltas = HashMap::with_capacity(cpus.len());
@@ -224,6 +234,11 @@ impl CpusDelta {
     Ok(cpus)
   }
 
+  #[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "The CPU number is checked to be integral and within u32 range"
+  )]
   fn cpu_number(expression: Expression) -> misstep::Result<u32> {
     let number = expression
       .try_into_number()
@@ -237,27 +252,27 @@ impl CpusDelta {
   fn eval_cpu(&self, state: &EvalState<'_, '_>) -> misstep::Result<cpu::Delta> {
     Ok(cpu::Delta {
       governor:                      state.eval_setting(
-        &self.governor,
+        self.governor.as_ref(),
         "cpu.governor",
         eval_string,
       )?,
       energy_performance_preference: state.eval_setting(
-        &self.energy_performance_preference,
+        self.energy_performance_preference.as_ref(),
         "cpu.energy-performance-preference",
         eval_epp,
       )?,
       energy_perf_bias:              state.eval_setting(
-        &self.energy_perf_bias,
+        self.energy_perf_bias.as_ref(),
         "cpu.energy-perf-bias",
         eval_string,
       )?,
       frequency_minimum:             state.eval_setting(
-        &self.frequency_mhz_minimum,
+        self.frequency_mhz_minimum.as_ref(),
         "cpu.frequency-mhz-minimum",
         eval_frequency,
       )?,
       frequency_maximum:             state.eval_setting(
-        &self.frequency_mhz_maximum,
+        self.frequency_mhz_maximum.as_ref(),
         "cpu.frequency-mhz-maximum",
         eval_frequency,
       )?,
@@ -270,7 +285,7 @@ impl CpusDelta {
     &self,
     state: &EvalState<'_, '_>,
   ) -> misstep::Result<Option<String>> {
-    eval_with(&self.pm_qos_resume_latency_us, state, |value| {
+    eval_with(self.pm_qos_resume_latency_us.as_ref(), state, |value| {
       match value {
         Expression::String(value) if value == "n/a" => Ok(value),
         value => {
@@ -291,22 +306,22 @@ impl CpusDelta {
   ) -> misstep::Result<cpu::GlobalDelta> {
     Ok(cpu::GlobalDelta {
       turbo:                          state.eval_setting(
-        &self.turbo,
+        self.turbo.as_ref(),
         "cpu.turbo",
         eval_bool,
       )?,
       pstate_min_performance_percent: state.eval_setting(
-        &self.pstate_min_performance_percent,
+        self.pstate_min_performance_percent.as_ref(),
         "cpu.pstate-min-performance-percent",
         eval_percent,
       )?,
       pstate_max_performance_percent: state.eval_setting(
-        &self.pstate_max_performance_percent,
+        self.pstate_max_performance_percent.as_ref(),
         "cpu.pstate-max-performance-percent",
         eval_percent,
       )?,
       dma_latency_us:                 eval_i32(
-        &self.dma_latency_us,
+        self.dma_latency_us.as_ref(),
         state,
         "cpu.dma-latency-us",
       )?,
@@ -397,6 +412,12 @@ pub struct UncoresDelta {
 }
 
 impl UncoresDelta {
+  /// Evaluates frequency settings for the selected uncores.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if `uncore.for` fails to evaluate to a list of names,
+  /// or if a frequency expression fails or yields an invalid integer.
   pub fn eval(
     &self,
     state: &EvalState<'_, '_>,
@@ -411,12 +432,12 @@ impl UncoresDelta {
       |_| {
         Ok(uncore::Delta {
           frequency_khz_minimum: state.eval_setting(
-            &self.frequency_khz_minimum,
+            self.frequency_khz_minimum.as_ref(),
             "uncore.frequency-khz-minimum",
             eval_u64,
           )?,
           frequency_khz_maximum: state.eval_setting(
-            &self.frequency_khz_maximum,
+            self.frequency_khz_maximum.as_ref(),
             "uncore.frequency-khz-maximum",
             eval_u64,
           )?,
@@ -446,35 +467,42 @@ pub struct VmDelta {
 }
 
 impl VmDelta {
+  /// Evaluates the VM settings.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if a setting fails to evaluate or yields an invalid
+  /// value, or if both the byte and ratio settings are set for the same
+  /// dirty memory limit.
   pub fn eval(&self, state: &EvalState<'_, '_>) -> misstep::Result<vm::Delta> {
     let delta = vm::Delta {
       dirty_bytes:                 state.eval_setting(
-        &self.dirty_bytes,
+        self.dirty_bytes.as_ref(),
         "vm.dirty-bytes",
         eval_u64,
       )?,
       dirty_ratio:                 state.eval_setting(
-        &self.dirty_ratio,
+        self.dirty_ratio.as_ref(),
         "vm.dirty-ratio",
         eval_percent,
       )?,
       dirty_background_bytes:      state.eval_setting(
-        &self.dirty_background_bytes,
+        self.dirty_background_bytes.as_ref(),
         "vm.dirty-background-bytes",
         eval_u64,
       )?,
       dirty_background_ratio:      state.eval_setting(
-        &self.dirty_background_ratio,
+        self.dirty_background_ratio.as_ref(),
         "vm.dirty-background-ratio",
         eval_percent,
       )?,
       transparent_hugepages:       state.eval_setting(
-        &self.transparent_hugepages,
+        self.transparent_hugepages.as_ref(),
         "vm.transparent-hugepages",
         eval_string,
       )?,
       transparent_hugepage_defrag: state.eval_setting(
-        &self.transparent_hugepage_defrag,
+        self.transparent_hugepage_defrag.as_ref(),
         "vm.transparent-hugepage-defrag",
         eval_string,
       )?,
@@ -505,12 +533,18 @@ pub struct DisksDelta {
 }
 
 impl DisksDelta {
+  /// Evaluates the settings for selected disks and the global disk settings.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if `disk.for` fails to evaluate to a list of names, or
+  /// if a setting fails to evaluate or yields an invalid type or number.
   pub fn eval(
     &self,
     state: &EvalState<'_, '_>,
   ) -> misstep::Result<(DiskDeltas, disk::GlobalDelta)> {
-    let apm = eval_u8(&self.apm, state, "disk.apm")?;
-    let spindown = eval_u8(&self.spindown, state, "disk.spindown")?;
+    let apm = eval_u8(self.apm.as_ref(), state, "disk.apm")?;
+    let spindown = eval_u8(self.spindown.as_ref(), state, "disk.spindown")?;
     let deltas = eval_devices(
       self.for_.as_ref(),
       state,
@@ -520,12 +554,12 @@ impl DisksDelta {
       |_| {
         Ok(disk::Delta {
           scheduler:     state.eval_setting(
-            &self.scheduler,
+            self.scheduler.as_ref(),
             "disk.scheduler",
             eval_string,
           )?,
           readahead_kib: state.eval_setting(
-            &self.readahead_kib,
+            self.readahead_kib.as_ref(),
             "disk.readahead-kib",
             eval_u64,
           )?,
@@ -536,7 +570,7 @@ impl DisksDelta {
     )?;
 
     Ok((deltas, disk::GlobalDelta {
-      alpm: state.eval_setting(&self.alpm, "disk.alpm", eval_string)?,
+      alpm: state.eval_setting(self.alpm.as_ref(), "disk.alpm", eval_string)?,
     }))
   }
 }
@@ -555,9 +589,16 @@ pub struct UsbsDelta {
 }
 
 impl UsbsDelta {
+  /// Evaluates autosuspend settings for the selected USB devices.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if `usb.for` fails to evaluate to a list of names, a
+  /// setting fails to evaluate or yields an invalid value, or the delay is
+  /// too large to convert to milliseconds.
   pub fn eval(&self, state: &EvalState<'_, '_>) -> misstep::Result<UsbDeltas> {
     let delay_ms = eval_u64(
-      &self.autosuspend_delay_seconds,
+      self.autosuspend_delay_seconds.as_ref(),
       state,
       "usb.autosuspend-delay-seconds",
     )?
@@ -577,7 +618,7 @@ impl UsbsDelta {
       |_| {
         Ok(usb::Delta {
           autosuspend:          state.eval_setting(
-            &self.autosuspend,
+            self.autosuspend.as_ref(),
             "usb.autosuspend",
             eval_bool,
           )?,
@@ -590,7 +631,7 @@ impl UsbsDelta {
 
 const MILLIS_PER_SECOND: u64 = 1_000;
 
-fn usb_autosuspend_delay_ms(seconds: u64) -> Option<u64> {
+const fn usb_autosuspend_delay_ms(seconds: u64) -> Option<u64> {
   seconds.checked_mul(MILLIS_PER_SECOND)
 }
 
@@ -606,18 +647,24 @@ pub struct AudioDelta {
 }
 
 impl AudioDelta {
+  /// Evaluates the audio power-saving settings.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if a setting fails to evaluate, the timeout is not a
+  /// representable unsigned integer, or controller reset is not a boolean.
   pub fn eval(
     &self,
     state: &EvalState<'_, '_>,
   ) -> misstep::Result<audio::Delta> {
     Ok(audio::Delta {
       timeout_seconds:  state.eval_setting(
-        &self.timeout_seconds,
+        self.timeout_seconds.as_ref(),
         "audio.timeout-seconds",
         eval_u64,
       )?,
       reset_controller: state.eval_setting(
-        &self.reset_controller,
+        self.reset_controller.as_ref(),
         "audio.reset-controller",
         eval_bool,
       )?,
@@ -639,9 +686,16 @@ pub struct GpusDelta {
 }
 
 impl GpusDelta {
+  /// Evaluates power-saving settings for the selected GPUs.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if `gpu.for` fails to evaluate to a list of names, a
+  /// setting fails to evaluate or has the wrong type, or panel power savings
+  /// is not an integer from 0 through 4.
   pub fn eval(&self, state: &EvalState<'_, '_>) -> misstep::Result<GpuDeltas> {
     let panel_power_savings = eval_percent(
-      &self.panel_power_savings,
+      self.panel_power_savings.as_ref(),
       state,
       "gpu.panel-power-savings",
     )?
@@ -664,7 +718,7 @@ impl GpusDelta {
         Ok(gpu::Delta {
           panel_power_savings: state.setting_opt(panel_power_savings),
           radeon_powersave:    state.eval_setting(
-            &self.radeon_powersave,
+            self.radeon_powersave.as_ref(),
             "gpu.radeon-powersave",
             eval_string,
           )?,
@@ -677,11 +731,13 @@ impl GpusDelta {
 const MAX_PANEL_POWER_SAVINGS: u8 = 4;
 
 fn panel_power_savings(value: u64) -> Option<u8> {
-  (value <= u64::from(MAX_PANEL_POWER_SAVINGS)).then_some(value as u8)
+  u8::try_from(value)
+    .ok()
+    .filter(|&value| value <= MAX_PANEL_POWER_SAVINGS)
 }
 
 fn eval_with<T>(
-  expression: &Option<Expression>,
+  expression: Option<&Expression>,
   state: &EvalState<'_, '_>,
   convert: impl FnOnce(Expression) -> misstep::Result<T>,
 ) -> misstep::Result<Option<T>> {
@@ -692,7 +748,7 @@ fn eval_with<T>(
 }
 
 fn eval_frequency(
-  expression: &Option<Expression>,
+  expression: Option<&Expression>,
   state: &EvalState<'_, '_>,
   name: &str,
 ) -> misstep::Result<Option<cpu::frequency::Frequency>> {
@@ -705,7 +761,7 @@ fn eval_frequency(
 }
 
 fn eval_i32(
-  expression: &Option<Expression>,
+  expression: Option<&Expression>,
   state: &EvalState<'_, '_>,
   name: &str,
 ) -> misstep::Result<Option<i32>> {
@@ -719,7 +775,7 @@ fn eval_i32(
 }
 
 fn eval_u8(
-  expression: &Option<Expression>,
+  expression: Option<&Expression>,
   state: &EvalState<'_, '_>,
   name: &str,
 ) -> misstep::Result<Option<u8>> {
@@ -733,7 +789,7 @@ fn eval_u8(
 }
 
 fn eval_u64(
-  expression: &Option<Expression>,
+  expression: Option<&Expression>,
   state: &EvalState<'_, '_>,
   name: &str,
 ) -> misstep::Result<Option<u64>> {
@@ -745,7 +801,7 @@ fn eval_u64(
 }
 
 fn eval_number(
-  expression: &Option<Expression>,
+  expression: Option<&Expression>,
   state: &EvalState<'_, '_>,
   name: &str,
 ) -> misstep::Result<Option<f64>> {
@@ -756,15 +812,25 @@ fn eval_number(
   })
 }
 
+#[expect(
+  clippy::cast_possible_truncation,
+  clippy::cast_sign_loss,
+  reason = "The value is checked to be integral and within u64 range"
+)]
 fn unsigned_integer(value: f64) -> misstep::Result<u64> {
-  if value.fract() != 0.0 || !(0.0..u64::MAX as f64).contains(&value) {
+  #[expect(
+    clippy::cast_precision_loss,
+    reason = "The cast intentionally rounds up to the exclusive bound, 2^64"
+  )]
+  const U64_EXCLUSIVE_MAX: f64 = u64::MAX as f64;
+  if value.fract() != 0.0 || !(0.0..U64_EXCLUSIVE_MAX).contains(&value) {
     bail!("value is not a representable unsigned integer: {value}");
   }
   Ok(value as u64)
 }
 
 fn eval_string(
-  expression: &Option<Expression>,
+  expression: Option<&Expression>,
   state: &EvalState<'_, '_>,
   name: &str,
 ) -> misstep::Result<Option<String>> {
@@ -776,7 +842,7 @@ fn eval_string(
 }
 
 fn eval_epp(
-  expression: &Option<Expression>,
+  expression: Option<&Expression>,
   state: &EvalState<'_, '_>,
   name: &str,
 ) -> misstep::Result<Option<String>> {
@@ -795,13 +861,18 @@ fn eval_epp(
 
 const NUMERIC_EPP_ERROR: &str = "numeric EPP must be an integer from 0 to 255";
 
+#[expect(
+  clippy::cast_possible_truncation,
+  clippy::cast_sign_loss,
+  reason = "Only integral values within u8 range are returned"
+)]
 fn numeric_epp(value: f64) -> Option<u8> {
   (value.fract() == 0.0 && (0.0..=f64::from(u8::MAX)).contains(&value))
     .then_some(value as u8)
 }
 
 fn eval_bool(
-  expression: &Option<Expression>,
+  expression: Option<&Expression>,
   state: &EvalState<'_, '_>,
   name: &str,
 ) -> misstep::Result<Option<bool>> {
@@ -813,7 +884,7 @@ fn eval_bool(
 }
 
 fn eval_percent(
-  expression: &Option<Expression>,
+  expression: Option<&Expression>,
   state: &EvalState<'_, '_>,
   name: &str,
 ) -> misstep::Result<Option<u8>> {
@@ -825,6 +896,11 @@ fn eval_percent(
   })
 }
 
+#[expect(
+  clippy::cast_possible_truncation,
+  clippy::cast_sign_loss,
+  reason = "The percentage is checked to be an integer from 0 through 100"
+)]
 fn percentage(value: f64) -> misstep::Result<u8> {
   if value.fract() != 0.0 || !(0.0..=100.0).contains(&value) {
     bail!("percentage must be an integer between 0 and 100, got {value}");
@@ -865,6 +941,14 @@ pub struct PowersDelta {
 }
 
 impl PowersDelta {
+  /// Evaluates charge thresholds for the selected power supplies and the
+  /// system-wide platform profile.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if `power.for` fails to evaluate to a list of names, a
+  /// setting fails to evaluate, a threshold is not numeric, or the platform
+  /// profile is not a string.
   pub fn eval(&self, state: &EvalState<'_, '_>) -> PowerSupplyEvalResult {
     log::debug!("evaluating power supply deltas...");
     let deltas = eval_devices(
@@ -878,7 +962,7 @@ impl PowersDelta {
         Ok(power_supply::Delta {
           charge_threshold_start: state.setting_opt(
             eval_number(
-              &self.charge_threshold_start,
+              self.charge_threshold_start.as_ref(),
               &state,
               "power.charge-threshold-start",
             )?
@@ -886,7 +970,7 @@ impl PowersDelta {
           ),
           charge_threshold_end:   state.setting_opt(
             eval_number(
-              &self.charge_threshold_end,
+              self.charge_threshold_end.as_ref(),
               &state,
               "power.charge-threshold-end",
             )?
@@ -896,13 +980,20 @@ impl PowersDelta {
       },
     )?;
 
-    let platform_profile =
-      eval_string(&self.platform_profile, state, "power.platform-profile")?;
+    let platform_profile = eval_string(
+      self.platform_profile.as_ref(),
+      state,
+      "power.platform-profile",
+    )?;
 
     Ok((deltas, platform_profile))
   }
 }
 
+#[expect(
+  clippy::struct_excessive_bools,
+  reason = "Each boolean is an independent input to expression evaluation"
+)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct EvalState<'peripherals, 'context> {
   pub now: Instant,
@@ -944,7 +1035,7 @@ pub struct EvalState<'peripherals, 'context> {
   pub cpu_log:        &'peripherals VecDeque<CpuLog>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EvalContext<'a> {
   Cpu(&'a cpu::Cpu),
   PowerSupply(&'a power_supply::PowerSupply),
@@ -966,9 +1057,9 @@ impl<'peripherals, 'context> EvalState<'peripherals, 'context> {
 
   fn eval_setting<T>(
     &self,
-    expression: &Option<Expression>,
+    expression: Option<&Expression>,
     name: &str,
-    eval: fn(&Option<Expression>, &Self, &str) -> misstep::Result<Option<T>>,
+    eval: fn(Option<&Expression>, &Self, &str) -> misstep::Result<Option<T>>,
   ) -> misstep::Result<Option<fs::Setting<T>>> {
     Ok(self.setting_opt(eval(expression, self, name)?))
   }
@@ -991,7 +1082,8 @@ impl<'peripherals, 'context> EvalState<'peripherals, 'context> {
     }
   }
 
-  pub fn in_context<'narrow>(
+  #[must_use]
+  pub const fn in_context<'narrow>(
     &self,
     context: EvalContext<'narrow>,
   ) -> EvalState<'peripherals, 'narrow>
@@ -1002,7 +1094,7 @@ impl<'peripherals, 'context> EvalState<'peripherals, 'context> {
   }
 }
 
-fn literal_true() -> Expression {
+const fn literal_true() -> Expression {
   Expression::Boolean(true)
 }
 
@@ -1077,7 +1169,14 @@ pub struct DaemonConfig {
 }
 
 #[derive(
-  Serialize, Deserialize, schemars::JsonSchema, Debug, Clone, PartialEq, Default,
+  Serialize,
+  Deserialize,
+  schemars::JsonSchema,
+  Debug,
+  Clone,
+  PartialEq,
+  Eq,
+  Default,
 )]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct ThermalConfig {
@@ -1087,7 +1186,7 @@ pub struct ThermalConfig {
 
 #[cfg(feature = "metrics")]
 #[derive(
-  Serialize, Deserialize, schemars::JsonSchema, Debug, Clone, PartialEq,
+  Serialize, Deserialize, schemars::JsonSchema, Debug, Clone, PartialEq, Eq,
 )]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct MetricsConfig {
@@ -1133,10 +1232,24 @@ impl<'de> Deserialize<'de> for DaemonConfig {
 
 impl DaemonConfig {
   const DEFAULT: &str = include_str!("config.toml");
+
+  /// Parses TOML without running static configuration checks.
+  ///
+  /// # Errors
+  ///
+  /// Returns a TOML error if the input is malformed or cannot be deserialized
+  /// as a configuration for this build.
   pub fn parse(contents: &str) -> Result<Self, TomlError> {
     toml::from_str(contents)
   }
 
+  /// Loads and verifies the config file, or the built-in default if no path
+  /// is supplied. Rules are returned in increasing priority order.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the file cannot be read, the TOML cannot be parsed,
+  /// or static verification reports errors.
   pub fn load_from(path: Option<&Path>) -> misstep::Result<Self> {
     let contents = if let Some(path) = path {
       log::info!("loading config from '{path}'", path = path.display());
@@ -1151,8 +1264,8 @@ impl DaemonConfig {
     };
 
     let mut config = Self::parse(contents).with_context(|| {
-      path.map_or(
-        "failed to parse builtin default config, this is a bug".to_owned(),
+      path.map_or_else(
+        || "failed to parse builtin default config, this is a bug".to_owned(),
         |p| format!("failed to parse file at '{path}'", path = p.display()),
       )
     })?;
@@ -1202,8 +1315,8 @@ mod tests {
     assert_eq!(config.rules[0].name, "power");
   }
 
-  fn frequency_mhz(mhz: u64) -> cpu::frequency::Frequency {
-    cpu::frequency::Frequency::from_mhz(mhz as f64)
+  fn frequency_mhz(mhz: u32) -> cpu::frequency::Frequency {
+    cpu::frequency::Frequency::from_mhz(f64::from(mhz))
       .expect("valid test frequency")
   }
 

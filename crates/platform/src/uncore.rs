@@ -1,6 +1,5 @@
 use std::{
   fmt,
-  fs::DirEntry,
   hash,
   path::{
     Path,
@@ -52,6 +51,12 @@ impl fmt::Display for Uncore {
 pub type UncoreInventory = fs::Inventory<Uncore>;
 
 impl UncoreInventory {
+  /// Discovers Intel uncore frequency devices and records individual failures.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the uncore sysfs directory exists but cannot be
+  /// opened. An absent directory yields an empty inventory.
   pub fn scan() -> misstep::Result<Self> {
     let Some(entries) = fs::read_dir(UNCORE_PATH)
       .context("failed to read Intel uncore frequency devices")?
@@ -61,7 +66,7 @@ impl UncoreInventory {
         failures: Vec::new(),
       });
     };
-    Ok(Self::scan_entries(entries, "uncore", |entry: DirEntry| {
+    Ok(Self::scan_entries(entries, "uncore", |entry| {
       let name = entry.file_name().to_string_lossy().into_owned();
       let path = fs::canonicalize(entry.path())?.with_context(|| {
         format!("uncore {name:?} disappeared during discovery")
@@ -75,6 +80,12 @@ impl UncoreInventory {
 }
 
 impl Uncore {
+  /// Lists uncore devices, logging any partial discovery failures.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the inventory directory cannot be opened or
+  /// discovery reports failures without finding any devices.
   pub fn all() -> misstep::Result<Vec<Self>> {
     UncoreInventory::scan()?.into_devices("uncore")
   }
@@ -95,6 +106,12 @@ impl Uncore {
     })
   }
 
+  /// Sets the minimum uncore frequency in kHz.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if `value` is below the initial minimum or the sysfs
+  /// control cannot be updated.
   pub fn set_min_khz(&self, value: u64) -> misstep::Result<()> {
     if value < self.initial_min_khz {
       bail!(
@@ -110,6 +127,12 @@ impl Uncore {
     Ok(())
   }
 
+  /// Sets the maximum uncore frequency in kHz.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if `value` is above the initial maximum or the sysfs
+  /// control cannot be updated.
   pub fn set_max_khz(&self, value: u64) -> misstep::Result<()> {
     if value > self.initial_max_khz {
       bail!(
@@ -135,7 +158,7 @@ fn read_required(path: &Path, file: &str) -> misstep::Result<u64> {
   })
 }
 
-#[derive(Default, Debug, Clone, PartialEq)]
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub struct Delta {
   pub frequency_khz_minimum: Option<fs::Setting<u64>>,
@@ -148,6 +171,13 @@ fs::impl_delta!(Delta {
 });
 
 impl Delta {
+  /// Applies the configured minimum and maximum uncore frequencies.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the resulting minimum exceeds the maximum, a bound
+  /// exceeds the initial hardware limits, or a control cannot be updated.
+  /// One bound may already have been written when an error occurs.
   pub fn apply(&self, uncore: &Uncore) -> misstep::Result<()> {
     let minimum = self.frequency_khz_minimum.as_ref();
     let maximum = self.frequency_khz_maximum.as_ref();

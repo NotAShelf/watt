@@ -7,6 +7,7 @@ use misstep::{
   bail,
 };
 use watt_platform::{
+  cpu::frequency::Frequency,
   fs,
   power_supply::PowerSupply,
 };
@@ -20,17 +21,17 @@ use super::{
 };
 use crate::CpuLog;
 
-pub(super) enum Evaluated<T> {
+pub enum Evaluated<T> {
   Value(T),
   Unset,
   Unknown,
 }
 
-pub(super) type Evaluation<T> = misstep::Result<Evaluated<T>>;
+pub type Evaluation<T> = misstep::Result<Evaluated<T>>;
 
 // Runtime evaluation builds the returned Expression directly; constant
 // analysis borrows strings and stops at host-dependent leaves.
-pub(super) trait Evaluator<'a> {
+pub trait Evaluator<'a> {
   type Value;
 
   fn eval(&mut self, expression: &'a Expression) -> Evaluation<Self::Value>;
@@ -57,11 +58,30 @@ macro_rules! value {
   };
 }
 
-pub(super) fn evaluate<'a, E: Evaluator<'a>>(
+pub fn evaluate<'a, E: Evaluator<'a>>(
   expression: &'a Expression,
   evaluator: &mut E,
 ) -> Evaluation<E::Value> {
-  use Expression::*;
+  use Expression::{
+    All,
+    And,
+    Any,
+    Divide,
+    Equal,
+    IfElse,
+    IsUnset,
+    LessThan,
+    List,
+    Maximum,
+    Minimum,
+    Minus,
+    MoreThan,
+    Multiply,
+    Not,
+    Or,
+    Plus,
+    Power,
+  };
 
   macro_rules! number {
     ($operand:expr) => {
@@ -172,10 +192,8 @@ impl<'a> Evaluator<'a> for &EvalState<'_, '_> {
   }
 
   fn leaf(&mut self, expression: &'a Expression) -> Evaluation<Expression> {
-    Ok(match expression.eval_leaf(self)? {
-      Some(value) => Evaluated::Value(value),
-      None => Evaluated::Unset,
-    })
+    let value = expression.eval_leaf(self)?;
+    Ok(value.map_or(Evaluated::Unset, Evaluated::Value))
   }
 
   fn boolean(value: bool) -> Expression {
@@ -204,6 +222,15 @@ impl<'a> Evaluator<'a> for &EvalState<'_, '_> {
 }
 
 impl Expression {
+  /// Evaluates the expression against the current state, returning `None` if
+  /// it resolves to no value.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error for operands of the wrong type, non-finite arithmetic
+  /// results, empty `minimum` or `maximum` expressions, invalid durations, or
+  /// use of the removed `%cpu-usage` expression. Also returns an error if a
+  /// required platform profile or time zone query fails.
   pub fn eval(
     &self,
     state: &EvalState<'_, '_>,
@@ -212,6 +239,10 @@ impl Expression {
     match Evaluator::eval(&mut evaluator, self)? {
       Evaluated::Value(value) => Ok(Some(value)),
       Evaluated::Unset => Ok(None),
+      #[expect(
+        clippy::unreachable,
+        reason = "The runtime evaluator never produces Unknown"
+      )]
       Evaluated::Unknown => unreachable!("runtime evaluation is concrete"),
     }
   }
@@ -220,7 +251,46 @@ impl Expression {
     &self,
     state: &EvalState<'_, '_>,
   ) -> misstep::Result<Option<Self>> {
-    use Expression::*;
+    use Expression::{
+      BatteryCycles,
+      BatteryCyclesFor,
+      BatteryHealth,
+      BatteryHealthFor,
+      Boolean,
+      CpuCoreCount,
+      CpuFrequencyMaximum,
+      CpuFrequencyMinimum,
+      CpuIdleSeconds,
+      CpuScalingMaximum,
+      CpuTemperature,
+      CpuTemperatureVolatility,
+      CpuUsage,
+      CpuUsageSince,
+      CpuUsageVolatility,
+      Discharging,
+      FirstAvailableEnergyPerfBias,
+      FirstAvailableEnergyPerformancePreference,
+      FirstAvailableGovernor,
+      FirstAvailablePlatformProfile,
+      FrequencyAvailable,
+      HourOfDay,
+      IsBatteryAvailable,
+      IsChassisType,
+      IsDriverLoaded,
+      IsEnergyPerfBiasAvailable,
+      IsEnergyPerformancePreferenceAvailable,
+      IsGovernorAvailable,
+      IsPlatformProfileAvailable,
+      LidClosed,
+      LoadAverageSince,
+      Number,
+      PowerProfilePreference,
+      PowerSupplyCharge,
+      PowerSupplyDischargeRate,
+      String,
+      TurboAvailable,
+      VirtualMachine,
+    };
 
     macro_rules! try_ok {
       ($expression:expr) => {
@@ -363,14 +433,14 @@ impl Expression {
       CpuIdleSeconds => Number(state.cpu_idle_seconds),
       CpuFrequencyMaximum => {
         Number(try_ok!(match state.context {
-          EvalContext::Cpu(cpu) => cpu.frequency_maximum.map(|f| f.as_mhz()),
+          EvalContext::Cpu(cpu) => cpu.frequency_maximum.map(Frequency::as_mhz),
           EvalContext::PowerSupply(_) => None,
           EvalContext::WidestPossible => state.cpu_frequency_maximum,
         }))
       },
       CpuFrequencyMinimum => {
         Number(try_ok!(match state.context {
-          EvalContext::Cpu(cpu) => cpu.frequency_minimum.map(|f| f.as_mhz()),
+          EvalContext::Cpu(cpu) => cpu.frequency_minimum.map(Frequency::as_mhz),
           EvalContext::PowerSupply(_) => None,
           EvalContext::WidestPossible => state.cpu_frequency_minimum,
         }))
@@ -382,10 +452,14 @@ impl Expression {
           .iter()
           .filter_map(|cpu| cpu.frequency_maximum)
           .max()
-          .map(|frequency| frequency.as_mhz());
+          .map(watt_platform::cpu::frequency::Frequency::as_mhz);
         Number(try_ok!(max))
       },
 
+      #[expect(
+        clippy::cast_precision_loss,
+        reason = "CPU counts are represented as expression numbers"
+      )]
       CpuCoreCount => Number(state.cpus.len() as f64),
 
       LoadAverageSince { duration } => {
@@ -400,7 +474,7 @@ impl Expression {
       HourOfDay => {
         let zone = TimeZone::try_system()
           .context("failed to get local timezone for `$hour-of-day`")?;
-        Number(Timestamp::now().to_zoned_datetime(zone).hour() as f64)
+        Number(f64::from(Timestamp::now().to_zoned_datetime(zone).hour()))
       },
 
       PowerSupplyCharge => Number(try_ok!(state.power_supply_charge)),
@@ -411,6 +485,10 @@ impl Expression {
       BatteryCycles => Number(try_ok!(state.battery_cycles)),
       BatteryHealth => Number(try_ok!(state.battery_health)),
 
+      #[expect(
+        clippy::cast_precision_loss,
+        reason = "Battery cycle counters are represented as expression numbers"
+      )]
       BatteryCyclesFor { name } => {
         let battery = find_battery(state.power_supplies, name);
         Number(try_ok!(battery.and_then(|ps| ps.cycles).map(|c| c as f64)))
@@ -429,6 +507,10 @@ impl Expression {
 
       literal @ (Boolean(_) | Number(_) | String(_)) => literal.clone(),
 
+      #[expect(
+        clippy::unreachable,
+        reason = "evaluate handles pure operators before dispatching leaves"
+      )]
       _ => unreachable!("pure operators are evaluated separately"),
     }))
   }
@@ -456,6 +538,10 @@ fn eval_string_list(
   Ok(Some(strings))
 }
 
+#[expect(
+  clippy::cast_precision_loss,
+  reason = "The sample count is the denominator of a floating-point average"
+)]
 fn average_since(
   state: &EvalState<'_, '_>,
   duration: Expression,

@@ -60,7 +60,7 @@ async fn reload_adds_changes_and_removes_actions_without_losing_originals() {
   let mut daemon =
     Harness::start(&rule("initial", "cpu.governor = 'performance'")).await;
   let connection = daemon.connection();
-  let proxy = native(&connection).await;
+  let proxy = native(&connection);
   daemon.wait_file(GOVERNOR, "performance").await;
 
   daemon.config(&rule(
@@ -98,7 +98,7 @@ async fn failed_dbus_and_sighup_reloads_keep_the_previous_config() {
   let mut daemon =
     Harness::start(&rule("retained", "cpu.governor = 'performance'")).await;
   let connection = daemon.connection();
-  let proxy = native(&connection).await;
+  let proxy = native(&connection);
   daemon.wait_file(GOVERNOR, "performance").await;
   let original: String = call(&proxy, "GetConfig").await;
   let mut signals =
@@ -168,13 +168,13 @@ async fn reload_tracks_hotplug_and_shutdown_restores_remaining_devices() {
   );
   let mut daemon = Harness::start(&config).await;
   let connection = daemon.connection();
-  let proxy = native(&connection).await;
+  let proxy = native(&connection);
   daemon.wait_file(GOVERNOR, "performance").await;
   daemon.wait_file(DIRTY_RATIO, "15").await;
   daemon.fifo("/config.toml");
   let reload_connection = connection.clone();
   let request = tokio::spawn(async move {
-    native(&reload_connection).await.invoke("Reload", ()).await
+    native(&reload_connection).invoke("Reload", ()).await
   });
   let mut writer = daemon.fifo_reader("/config.toml").await;
   daemon.policy(1);
@@ -235,7 +235,7 @@ async fn reload_tracks_hotplug_and_shutdown_restores_remaining_devices() {
 async fn repeated_hangups_and_concurrent_native_reloads_remain_bounded() {
   let mut daemon = Harness::start(&rule("first", "vm.dirty-ratio = 10")).await;
   let connection = daemon.connection();
-  let proxy = native(&connection).await;
+  let proxy = native(&connection);
   daemon.wait_file(DIRTY_RATIO, "10").await;
   let mut signals =
     proxy.receive_signal("ConfigurationReloaded").await.unwrap();
@@ -254,7 +254,7 @@ async fn repeated_hangups_and_concurrent_native_reloads_remain_bounded() {
   daemon.fifo("/config.toml");
   let reload_connection = connection.clone();
   let first_request = tokio::spawn(async move {
-    native(&reload_connection).await.invoke("Reload", ()).await
+    native(&reload_connection).invoke("Reload", ()).await
   });
   let mut writer = daemon.fifo_reader("/config.toml").await;
   let mut requests = FuturesUnordered::new();

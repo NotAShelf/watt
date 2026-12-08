@@ -42,6 +42,11 @@ impl fmt::Display for UsbDevice {
 pub type UsbInventory = fs::Inventory<UsbDevice>;
 
 impl UsbInventory {
+  /// Discovers USB devices and records individual scan failures.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if `/sys/bus/usb/devices` is missing or cannot be opened.
   pub fn scan() -> misstep::Result<Self> {
     let entries = fs::read_dir("/sys/bus/usb/devices")?
       .context("USB inventory directory is unavailable")?;
@@ -50,11 +55,17 @@ impl UsbInventory {
 }
 
 impl UsbDevice {
+  /// Lists USB devices, logging any partial discovery failures.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the inventory directory is unavailable or discovery
+  /// reports failures without finding any devices.
   pub fn all() -> misstep::Result<Vec<Self>> {
     UsbInventory::scan()?.into_devices("USB")
   }
 
-  fn scan(entry: DirEntry) -> misstep::Result<Option<Self>> {
+  fn scan(entry: &DirEntry) -> misstep::Result<Option<Self>> {
     let name = entry.file_name().to_string_lossy().into_owned();
     // Entries like "1-1:1.0" are interfaces, not devices.
     if name.contains(':') {
@@ -69,12 +80,22 @@ impl UsbDevice {
     Ok(Some(Self { name, path }))
   }
 
+  /// Enables or disables autosuspend for this USB device.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the USB power control cannot be updated.
   pub fn set_autosuspend(&self, enabled: bool) -> misstep::Result<()> {
     let value = if enabled { "auto" } else { "on" };
     fs::write(self.path.join("power/control"), value)
       .with_context(|| format!("failed to set autosuspend for {self}"))
   }
 
+  /// Sets the USB autosuspend delay in milliseconds.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the autosuspend delay control cannot be updated.
   pub fn set_autosuspend_delay_ms(&self, delay_ms: u64) -> misstep::Result<()> {
     fs::write(
       self.path.join("power/autosuspend_delay_ms"),
@@ -119,7 +140,7 @@ mod tests {
   }
 }
 
-#[derive(Default, Debug, Clone, PartialEq)]
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub struct Delta {
   pub autosuspend:          Option<fs::Setting<bool>>,
@@ -132,6 +153,12 @@ fs::impl_delta!(Delta {
 });
 
 impl Delta {
+  /// Applies the configured autosuspend settings to this USB device.
+  ///
+  /// # Errors
+  ///
+  /// Returns the first error from updating the autosuspend or delay control.
+  /// An autosuspend change remains in effect if updating the delay fails.
   pub fn apply(&self, device: &UsbDevice) -> misstep::Result<()> {
     if let Some(setting) = &self.autosuspend {
       setting.apply(|&enabled| device.set_autosuspend(enabled))?;

@@ -28,6 +28,7 @@ pub enum PowerProfile {
 }
 
 impl PowerProfile {
+  #[must_use]
   pub const fn as_str(self) -> &'static str {
     match self {
       Self::Performance => "performance",
@@ -36,6 +37,7 @@ impl PowerProfile {
     }
   }
 
+  #[must_use]
   pub const fn all() -> [Self; 3] {
     [Self::Performance, Self::Balanced, Self::PowerSaver]
   }

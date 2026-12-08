@@ -1,11 +1,11 @@
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "fixtures"))]
 use std::cell::RefCell;
-#[cfg(not(any(test, feature = "test-support")))]
+#[cfg(not(any(test, feature = "fixtures")))]
 use std::fs::{
   read_to_string as read_raw,
   write as write_raw,
 };
-#[cfg(not(any(test, feature = "test-support")))]
+#[cfg(not(any(test, feature = "fixtures")))]
 use std::sync::Mutex;
 use std::{
   cell::Cell,
@@ -18,7 +18,6 @@ use std::{
   fs,
   io,
   path::{
-    Component,
     Path,
     PathBuf,
   },
@@ -35,7 +34,7 @@ use misstep::{
   bail,
 };
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "fixtures"))]
 use crate::test_support::{
   read_raw,
   write_raw,
@@ -45,9 +44,9 @@ static SYSTEM_ROOT: OnceLock<Option<PathBuf>> = OnceLock::new();
 thread_local! {
   static WRITING_RULE: Cell<Option<Arc<RuleOrigin>>> = const { Cell::new(None) };
 }
-#[cfg(not(any(test, feature = "test-support")))]
+#[cfg(not(any(test, feature = "fixtures")))]
 static MANAGED_SETTINGS: OnceLock<Mutex<ManagedSettings>> = OnceLock::new();
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "fixtures"))]
 thread_local! {
   static TEST_SYSTEM_ROOT: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
   static TEST_MANAGED_SETTINGS: RefCell<ManagedSettings> = RefCell::new(ManagedSettings::default());
@@ -67,7 +66,7 @@ pub struct RuleOrigin {
   pub priority: u16,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Setting<T> {
   pub value: T,
   rule:      Option<Arc<RuleOrigin>>,
@@ -124,7 +123,7 @@ pub fn prefer<T: Clone>(
 macro_rules! impl_delta {
   ($ty:ty { $($field:ident),+ $(,)?; plain: [$($plain:ident),+ $(,)?] }) => {
     impl $ty {
-      pub fn is_some(&self) -> bool {
+      pub const fn is_some(&self) -> bool {
         true $(&& self.$field.is_some())+ $(&& self.$plain.is_some())+
       }
 
@@ -138,7 +137,7 @@ macro_rules! impl_delta {
   };
   ($ty:ty { $($field:ident),+ $(,)? }) => {
     impl $ty {
-      pub fn is_some(&self) -> bool {
+      pub const fn is_some(&self) -> bool {
         true $(&& self.$field.is_some())+
       }
 
@@ -190,6 +189,7 @@ pub struct AppliedSetting {
 }
 
 impl AppliedSetting {
+  #[must_use]
   pub fn is_verified(&self) -> bool {
     self
       .observed
@@ -197,6 +197,7 @@ impl AppliedSetting {
       .is_some_and(|observed| equivalent_value(observed, &self.requested))
   }
 
+  #[must_use]
   pub fn verification(&self) -> &'static str {
     if self.is_verified() {
       return "verified";
@@ -283,7 +284,7 @@ impl Drop for SettingsGuard {
 }
 
 fn system_root() -> Option<PathBuf> {
-  #[cfg(any(test, feature = "test-support"))]
+  #[cfg(any(test, feature = "fixtures"))]
   if let Some(root) = TEST_SYSTEM_ROOT.with(|root| root.borrow().clone()) {
     return Some(root);
   }
@@ -296,13 +297,16 @@ fn system_root() -> Option<PathBuf> {
 /// Resolves system paths under `WATT_SYSTEM_ROOT` when configured.
 ///
 /// The default remains the real host filesystem. The alternate root is for
-/// unprivileged tests and must contain the same absolute-path layout. Unit
-/// tests panic on absolute paths unless a `SystemFixture` or
-/// `WATT_SYSTEM_ROOT` provides a root.
+/// unprivileged tests and must contain the same absolute-path layout.
+///
+/// # Panics
+///
+/// In tests or with the `fixtures` feature, panics on absolute paths unless
+/// a `SystemFixture` or `WATT_SYSTEM_ROOT` provides a root.
 pub fn path(path: impl AsRef<Path>) -> PathBuf {
   let path = path.as_ref();
   let Some(root) = system_root() else {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "fixtures"))]
     assert!(
       !path.is_absolute(),
       "refusing to resolve host path '{}' in a test without a SystemFixture \
@@ -312,17 +316,22 @@ pub fn path(path: impl AsRef<Path>) -> PathBuf {
     return path.to_owned();
   };
 
-  if path.starts_with(&root)
-    || !matches!(path.components().next(), Some(Component::RootDir))
-  {
+  if path.starts_with(&root) {
     return path.to_owned();
   }
 
-  root.join(path.strip_prefix("/").expect("absolute path has a root"))
+  path
+    .strip_prefix("/")
+    .map_or_else(|_| path.to_owned(), |relative| root.join(relative))
 }
 
 /// Resolves a system path and follows its symlinks, or returns `None` if
 /// absent.
+///
+/// # Errors
+///
+/// Returns an error if canonicalization fails for a reason other than the
+/// path being absent.
 pub fn canonicalize(
   input: impl AsRef<Path>,
 ) -> misstep::Result<Option<PathBuf>> {
@@ -346,6 +355,12 @@ pub fn known_missing(input: impl AsRef<Path>) -> bool {
   matches!(path(input).try_exists(), Ok(false))
 }
 
+/// Opens a system directory, or returns `None` if it is absent.
+///
+/// # Errors
+///
+/// Returns an error if the directory cannot be opened for a reason other than
+/// being absent. Iterating the returned directory can report further errors.
 pub fn read_dir(
   input: impl AsRef<Path>,
 ) -> misstep::Result<Option<fs::ReadDir>> {
@@ -380,7 +395,7 @@ impl<T> Inventory<T> {
   pub(crate) fn scan_entries(
     entries: fs::ReadDir,
     kind: &str,
-    scan: impl Fn(fs::DirEntry) -> misstep::Result<Option<T>>,
+    scan: impl Fn(&fs::DirEntry) -> misstep::Result<Option<T>>,
   ) -> Self {
     let mut entries: Vec<_> = entries.collect();
     entries
@@ -394,7 +409,7 @@ impl<T> Inventory<T> {
       let result: misstep::Result<_> = entry
         .with_context(|| format!("failed to read {kind} entry"))
         .map_err(Into::into)
-        .and_then(&scan);
+        .and_then(|entry| scan(&entry));
       match result {
         Ok(Some(device)) => inventory.devices.push(device),
         Ok(None) => {},
@@ -416,6 +431,12 @@ impl<T> Inventory<T> {
   }
 }
 
+/// Reads and trims a system file, or returns `None` if it is absent.
+///
+/// # Errors
+///
+/// Returns an error on invalid UTF-8 or a read error other than the file
+/// being absent.
 pub fn read(input: impl AsRef<Path>) -> misstep::Result<Option<String>> {
   let path = path(input);
 
@@ -432,6 +453,12 @@ pub fn read(input: impl AsRef<Path>) -> misstep::Result<Option<String>> {
   }
 }
 
+/// Reads and parses a system file, or returns `None` if it is absent.
+///
+/// # Errors
+///
+/// Propagates read errors from [`read`] and returns an error if parsing the
+/// trimmed contents as `N` fails.
 pub fn read_n<N: str::FromStr>(
   path: impl AsRef<Path>,
 ) -> misstep::Result<Option<N>>
@@ -452,13 +479,20 @@ where
   Ok(Some(number))
 }
 
+/// Writes a value to a system file, tracking the original when settings are
+/// managed.
+///
+/// # Errors
+///
+/// Returns an error if the write fails or if the original value cannot be
+/// read when it needs to be saved for restoration.
 pub fn write(input: impl AsRef<Path>, value: &str) -> misstep::Result<()> {
   let path = path(input);
   let (track, capture_original) = with_managed_settings(|settings| {
     (settings.active, !settings.settings.contains_key(&path))
   });
   let original = (track && capture_original)
-    .then(|| read_raw(&path).map(normalize_value))
+    .then(|| read_raw(&path).map(|value| normalize_value(&value).to_owned()))
     .transpose()
     .with_context(|| {
       format!("failed to read original value of '{}'", path.display())
@@ -570,6 +604,7 @@ pub fn keep_setting(input: impl AsRef<Path>, observed: impl Into<String>) {
   });
 }
 
+#[must_use]
 pub fn applied_settings() -> Vec<AppliedSetting> {
   with_managed_settings(|settings| {
     settings
@@ -594,7 +629,8 @@ pub fn is_managed(input: impl AsRef<Path>) -> bool {
   with_managed_settings(|settings| settings.settings.contains_key(&path))
 }
 
-pub fn manage_settings() -> SettingsGuard {
+#[must_use]
+pub const fn manage_settings() -> SettingsGuard {
   SettingsGuard
 }
 
@@ -606,6 +642,7 @@ pub fn begin_settings_iteration() {
   });
 }
 
+#[must_use]
 pub fn restore_unmanaged_settings() -> Vec<RestoreFailure> {
   restore_settings(|setting, generation| setting.generation < generation)
 }
@@ -628,19 +665,23 @@ fn restore_all_settings() -> Vec<RestoreFailure> {
 fn with_managed_settings<T>(
   operation: impl FnOnce(&mut ManagedSettings) -> T,
 ) -> T {
-  #[cfg(any(test, feature = "test-support"))]
+  #[cfg(any(test, feature = "fixtures"))]
   {
     TEST_MANAGED_SETTINGS.with(|settings| operation(&mut settings.borrow_mut()))
   }
 
-  #[cfg(not(any(test, feature = "test-support")))]
+  #[cfg(not(any(test, feature = "fixtures")))]
   {
-    operation(
-      &mut MANAGED_SETTINGS
-        .get_or_init(|| Mutex::new(ManagedSettings::default()))
-        .lock()
-        .expect("managed settings lock poisoned"),
-    )
+    #[expect(
+      clippy::expect_used,
+      reason = "A panic while updating ownership can leave restoration \
+                records inconsistent"
+    )]
+    let mut settings = MANAGED_SETTINGS
+      .get_or_init(|| Mutex::new(ManagedSettings::default()))
+      .lock()
+      .expect("managed settings lock poisoned");
+    operation(&mut settings)
   }
 }
 
@@ -741,15 +782,16 @@ fn restore_setting(
     }
   });
   let observed = read_raw(path).context("failed to verify restored setting")?;
-  let restored = equivalent_value(&observed, original);
-  observe(path, normalize_value(observed));
+  let observed = normalize_value(&observed);
+  let restored = observed == original.trim();
+  observe(path, observed);
   if !restored {
     bail!("restored setting did not retain '{original}'");
   }
   Ok(())
 }
 
-fn normalize_value(value: String) -> String {
+fn normalize_value(value: &str) -> &str {
   value
     .split_whitespace()
     .find_map(|value| {
@@ -757,20 +799,19 @@ fn normalize_value(value: String) -> String {
         .strip_prefix('[')
         .and_then(|value| value.strip_suffix(']'))
     })
-    .unwrap_or(value.trim())
-    .to_owned()
+    .unwrap_or_else(|| value.trim())
 }
 
 fn equivalent_value(observed: &str, expected: &str) -> bool {
-  normalize_value(observed.to_owned()) == expected.trim()
+  normalize_value(observed) == expected.trim()
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "fixtures"))]
 pub struct SystemRootGuard {
   old: Option<PathBuf>,
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "fixtures"))]
 pub fn set_system_root_for_tests(root: impl Into<PathBuf>) -> SystemRootGuard {
   SystemRootGuard {
     old: TEST_SYSTEM_ROOT
@@ -778,7 +819,7 @@ pub fn set_system_root_for_tests(root: impl Into<PathBuf>) -> SystemRootGuard {
   }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "fixtures"))]
 impl Drop for SystemRootGuard {
   fn drop(&mut self) {
     TEST_SYSTEM_ROOT.with(|configured| {
@@ -815,7 +856,7 @@ mod tests {
     protect_scan_failures("disk", &[], []);
     begin_settings_iteration();
     assert!(restore_unmanaged_settings().is_empty());
-    assert!(applied_settings().is_empty());
+    assert_eq!(applied_settings(), []);
   }
 
   #[test]
@@ -855,7 +896,7 @@ mod tests {
     fixture.fail_read(&control, io::ErrorKind::PermissionDenied);
     assert!(write(&control, "requested").is_err());
     assert_eq!(fixture.write_count(&control), 0);
-    assert!(applied_settings().is_empty());
+    assert_eq!(applied_settings(), []);
     assert_eq!(stdfs::read_to_string(&control).unwrap(), "original");
     fixture.clear_io(&control);
     write(&control, "requested").unwrap();
@@ -888,7 +929,7 @@ mod tests {
       assert!(restore_unmanaged_settings().is_empty());
       assert_eq!(read(minimum).unwrap(), Some(original_min.to_string()));
       assert_eq!(read(maximum).unwrap(), Some(original_max.to_string()));
-      assert!(applied_settings().is_empty());
+      assert_eq!(applied_settings(), []);
     }
   }
 
@@ -1032,7 +1073,7 @@ mod tests {
       fixture.clear_io("/sys/first");
       assert!(restore_unmanaged_settings().is_empty());
       assert_eq!(read("/sys/first").unwrap().as_deref(), Some("original"));
-      assert!(applied_settings().is_empty());
+      assert_eq!(applied_settings(), []);
     }
   }
 }

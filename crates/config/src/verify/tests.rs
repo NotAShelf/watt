@@ -87,12 +87,12 @@ fn device_selector_diagnostics_identify_invalid_literal_items() {
       assert_eq!(diagnostics[0].field, format!("{device}.for"));
       assert!(diagnostics[0].message.contains("must be a list"));
     }
-    assert!(
+    assert_eq!(
       rule_config(&format!(
         "{device}.for=['device0', '$power-profile-preference']"
       ))
-      .verify_static()
-      .is_empty()
+      .verify_static(),
+      []
     );
   }
 }
@@ -192,15 +192,15 @@ fn loading_validates_expression_results_by_field() {
     assert!(error.contains(field), "{error}");
   }
   load_rule(
-    r#"cpu.for=[{value=1,minus=1}]
+    r"cpu.for=[{value=1,minus=1}]
 cpu.energy-performance-preference={value=250,plus=5}
-usb.for=[{if='?discharging',then='usb1',else='usb2'}]"#,
+usb.for=[{if='?discharging',then='usb1',else='usb2'}]",
   )
   .unwrap();
   load_rule(
-    r#"cpu.for={if='?discharging',then=[0],else=[1]}
+    r"cpu.for={if='?discharging',then=[0],else=[1]}
 cpu.energy-performance-preference={first-available-energy-performance-preference=['balance_power']}
-usb.for={if='?discharging',then=['usb1'],else=['usb2']}"#,
+usb.for={if='?discharging',then=['usb1'],else=['usb2']}",
   )
   .unwrap();
 }
@@ -224,10 +224,10 @@ fn loading_checks_bounds_of_constant_arithmetic() {
   );
   assert!(error.contains("exceeds maximum"), "{error}");
   load_rule(
-    r#"power.charge-threshold-end={value=50,plus=50}
+    r"power.charge-threshold-end={value=50,plus=50}
 cpu.frequency-mhz-minimum={value=999,plus=1}
 cpu.frequency-mhz-maximum=1000
-audio.timeout-seconds={value='$cpu-temperature',minus=1}"#,
+audio.timeout-seconds={value='$cpu-temperature',minus=1}",
   )
   .unwrap();
 }
@@ -351,7 +351,7 @@ fn frequency_verification_uses_khz_rounding_and_defers_dynamic_values() {
     "cpu.frequency-mhz-minimum=1000.0004\ncpu.frequency-mhz-maximum=1000",
     "cpu.frequency-mhz-minimum='$cpu-frequency-minimum'",
   ] {
-    assert!(rule_config(fields).verify_static().is_empty());
+    assert_eq!(rule_config(fields).verify_static(), []);
   }
 }
 
@@ -436,15 +436,15 @@ fn validates_results_of_constant_conditionals() {
 #[test]
 fn unreachable_branches_do_not_trigger_errors() {
   for fields in [
-    r#"cpu.pm-qos-resume-latency-us = { if = true, then = 'n/a', else = -1 }
+    r"cpu.pm-qos-resume-latency-us = { if = true, then = 'n/a', else = -1 }
 [rule.cpu.frequency-mhz-minimum]
 if = false
 then = { value = 1, divide = 0 }
-else = { minimum = [800, 900] }"#,
-    r#"[rule.cpu.frequency-mhz-minimum]
+else = { minimum = [800, 900] }",
+    r"[rule.cpu.frequency-mhz-minimum]
 if = true
 then = '$cpu-temperature'
-else = { load-average-since = 3 }"#,
+else = { load-average-since = 3 }",
   ] {
     let diagnostics = rule_config(fields).verify_static();
     assert!(
@@ -459,7 +459,7 @@ else = { load-average-since = 3 }"#,
 #[test]
 fn constant_conditions_warn_and_shadowing_respects_priority_and_coverage() {
   let config: DaemonConfig = toml::from_str(
-    r#"[[rule]]
+    r"[[rule]]
 name='low'
 priority=1
 cpu.turbo=false
@@ -477,7 +477,7 @@ audio.timeout-seconds=10
 name='never'
 priority=4
 if={any=[false,{value=2,is-less-than=1}]}
-cpu.turbo=true"#,
+cpu.turbo=true",
   )
   .unwrap();
   let diagnostics = config.verify_static();
@@ -515,7 +515,7 @@ fn warns_about_zero_or_overlong_duration_windows() {
 fn duration_windows_require_non_negative_elapsed_units() {
   for (window, duration) in [
     ("10sec", Duration::from_secs(10)),
-    ("1h30m", Duration::from_secs(5400)),
+    ("1h30m", Duration::from_mins(90)),
     ("1.5s", Duration::from_millis(1500)),
   ] {
     assert_eq!(

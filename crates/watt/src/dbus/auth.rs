@@ -23,7 +23,7 @@ const AUTHORITY: &str = "org.freedesktop.PolicyKit1";
 const AUTHORITY_PATH: &str = "/org/freedesktop/PolicyKit1/Authority";
 const AUTHORITY_INTERFACE: &str = "org.freedesktop.PolicyKit1.Authority";
 
-pub(crate) struct Caller {
+pub struct Caller {
   pub sender: String,
   flags:      u32,
 }
@@ -35,17 +35,16 @@ impl Caller {
       .context("missing D-Bus sender")?
       .to_string();
     let mut flags = 0;
-    message
-      .marshal::<(), _>(|bytes| {
-        flags = u32::from(bytes.get(2).is_some_and(|byte| byte & 4 != 0));
-        Ok(())
-      })
-      .expect("infallible D-Bus message inspection");
+    message.marshal::<misstep::Report, _>(|bytes| {
+      let byte = bytes.get(2).context("missing D-Bus message flags")?;
+      flags = u32::from(byte & 4 != 0);
+      Ok(())
+    })?;
     Ok(Self { sender, flags })
   }
 }
 
-pub(crate) async fn authorize(
+pub async fn authorize(
   connection: Arc<SyncConnection>,
   caller: Caller,
   action: &str,
@@ -106,7 +105,7 @@ mod tests {
       let service = bus.connect();
       let client = bus.connect();
       let flags = Arc::new(AtomicU32::new(u32::MAX));
-      let observed_flags = flags.clone();
+      let observed_flags = Arc::clone(&flags);
       let mut crossroads = Crossroads::new();
       let authority =
         crossroads.register(AUTHORITY_INTERFACE, move |builder| {
@@ -115,7 +114,7 @@ mod tests {
             ("subject", "action", "details", "flags", "cancellation_id"),
             ("result",),
             move |_,
-                  _,
+                  (),
                   (subject, action, _, value, _): (
               (String, PropMap),
               String,
@@ -149,7 +148,7 @@ mod tests {
         .unwrap();
 
       authorize(
-        client.connection.clone(),
+        Arc::clone(&client.connection),
         Caller {
           sender: ":1.42".into(),
           flags:  0,
@@ -160,7 +159,7 @@ mod tests {
       .unwrap();
       assert_eq!(flags.load(Ordering::SeqCst), 0);
       authorize(
-        client.connection.clone(),
+        Arc::clone(&client.connection),
         Caller {
           sender: ":1.42".into(),
           flags:  1,
@@ -171,7 +170,7 @@ mod tests {
       .unwrap();
       assert_eq!(flags.load(Ordering::SeqCst), 1);
       let denied = authorize(
-        client.connection.clone(),
+        Arc::clone(&client.connection),
         Caller {
           sender: ":1.42".into(),
           flags:  0,
@@ -183,7 +182,7 @@ mod tests {
       assert!(denied.to_string().contains("not authorized"), "{denied}");
       service.connection.release_name(AUTHORITY).await.unwrap();
       let unavailable = authorize(
-        client.connection.clone(),
+        Arc::clone(&client.connection),
         Caller {
           sender: ":1.42".into(),
           flags:  0,

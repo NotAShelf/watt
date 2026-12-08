@@ -88,6 +88,7 @@ pub struct ProfileState {
 }
 
 impl ProfileState {
+  #[must_use]
   pub fn new() -> Self {
     Self {
       preferred_profile: PowerProfile::Balanced,
@@ -97,6 +98,12 @@ impl ProfileState {
     }
   }
 
+  /// Loads the saved profile preference, or returns `None` if no file exists.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the file cannot be read or parsed, or if it uses
+  /// a newer profile state version than this daemon supports.
   pub fn load_preference(path: &Path) -> misstep::Result<Option<PowerProfile>> {
     let contents = match fs::read_to_string(path) {
       Ok(contents) => contents,
@@ -115,6 +122,12 @@ impl ProfileState {
   /// Saves the preference with an atomic rename. Errors before the rename
   /// leave the old file intact. A directory sync failure after the rename is
   /// only logged, since readers can already see the new file.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the state cannot be serialized, the parent directory
+  /// cannot be created, or writing, syncing, or renaming the temporary file
+  /// fails.
   pub fn save_profile(
     path: &Path,
     profile: PowerProfile,
@@ -211,12 +224,24 @@ impl ProfileState {
     cookie
   }
 
+  /// Releases a hold that is not owned by a D-Bus client.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if `cookie` does not identify a hold or the hold belongs
+  /// to a D-Bus client.
   pub fn release_hold(&mut self, cookie: u32) -> misstep::Result<()> {
     self.release_hold_for(cookie, Some("")).map_err(Into::into)
   }
 
   /// Releases the hold if it belongs to `owner`, or regardless of its owner
   /// when `owner` is `None`.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ReleaseHoldError::NotFound`] if `cookie` does not identify a
+  /// hold, or [`ReleaseHoldError::NotOwner`] if the supplied owner does not
+  /// match.
   pub fn release_hold_for(
     &mut self,
     cookie: u32,
@@ -269,6 +294,7 @@ impl ProfileState {
     removed
   }
 
+  #[must_use]
   pub fn get_effective_profile(&self) -> PowerProfile {
     for profile in [
       PowerProfile::PowerSaver,
@@ -283,6 +309,7 @@ impl ProfileState {
     self.preferred_profile
   }
 
+  #[must_use]
   pub fn get_holds(&self) -> Vec<ProfileHold> {
     self.holds.values().cloned().collect()
   }

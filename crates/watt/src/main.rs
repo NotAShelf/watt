@@ -38,7 +38,7 @@ fn main() {
       );
     } else {
       message.push_str(&error);
-    };
+    }
 
     log::error!("{message}");
   }

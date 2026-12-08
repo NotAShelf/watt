@@ -49,6 +49,11 @@ impl fmt::Display for Gpu {
 pub type GpuInventory = fs::Inventory<Gpu>;
 
 impl GpuInventory {
+  /// Discovers DRM cards and records individual scan failures.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if `/sys/class/drm` is missing or cannot be opened.
   pub fn scan() -> misstep::Result<Self> {
     let entries = fs::read_dir("/sys/class/drm")?
       .context("DRM inventory directory is unavailable")?;
@@ -57,11 +62,17 @@ impl GpuInventory {
 }
 
 impl Gpu {
+  /// Lists DRM cards, logging any partial discovery failures.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the inventory directory is unavailable or discovery
+  /// reports failures without finding any cards.
   pub fn all() -> misstep::Result<Vec<Self>> {
     GpuInventory::scan()?.into_devices("GPU")
   }
 
-  fn scan(entry: DirEntry) -> misstep::Result<Option<Self>> {
+  fn scan(entry: &DirEntry) -> misstep::Result<Option<Self>> {
     let name = entry.file_name().to_string_lossy().into_owned();
     if !name.strip_prefix("card").is_some_and(|index| {
       !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit())
@@ -115,15 +126,24 @@ impl Gpu {
     iter::once(self.path.as_path()).chain(self.radeon_path.as_deref())
   }
 
+  #[must_use]
   pub fn radeon_control_root(&self) -> Option<&Path> {
     self.radeon_path.as_deref()
   }
 
   /// Panel power savings controls, one per eDP panel driven by this card.
+  #[must_use]
   pub fn panel_power_savings_paths(&self) -> &[PathBuf] {
     &self.panel_paths
   }
 
+  /// Sets panel power savings on the card's supported eDP panels.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if `value` exceeds `4`, or if any panel control cannot
+  /// be accessed or does not retain the requested value. Other panels may
+  /// still have been updated.
   pub fn set_panel_power_savings(&self, value: u8) -> misstep::Result<()> {
     if value > 4 {
       bail!("GPU panel power savings must be between 0 and 4, got {value}");
@@ -156,6 +176,12 @@ impl Gpu {
     Ok(())
   }
 
+  /// Sets the Radeon power mode on cards that expose the control.
+  ///
+  /// # Errors
+  ///
+  /// On a supported card, returns an error if the value is not a recognized
+  /// mode or a required sysfs control cannot be updated.
   pub fn set_radeon_powersave(&self, value: &str) -> misstep::Result<()> {
     let Some(path) = &self.radeon_path else {
       log::debug!("{self} does not support Radeon power profiles");
@@ -172,7 +198,7 @@ impl Gpu {
       },
       "dynpm" => {
         fs::write(&method, "dynpm")
-          .with_context(|| format!("failed to set power method for {self}"))?
+          .with_context(|| format!("failed to set power method for {self}"))?;
       },
       "dpm-battery" | "dpm-balanced" | "dpm-performance" => {
         fs::write(&method, "dpm")
@@ -190,7 +216,7 @@ impl Gpu {
   }
 }
 
-#[derive(Default, Debug, Clone, PartialEq)]
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub struct Delta {
   pub panel_power_savings: Option<fs::Setting<u8>>,
@@ -203,6 +229,12 @@ fs::impl_delta!(Delta {
 });
 
 impl Delta {
+  /// Applies the configured power settings to this GPU.
+  ///
+  /// # Errors
+  ///
+  /// Propagates errors from [`Gpu::set_panel_power_savings`] or
+  /// [`Gpu::set_radeon_powersave`]. Earlier writes are not rolled back.
   pub fn apply(&self, gpu: &Gpu) -> misstep::Result<()> {
     if let Some(setting) = &self.panel_power_savings {
       setting.apply(|&value| gpu.set_panel_power_savings(value))?;

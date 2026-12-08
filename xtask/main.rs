@@ -5,7 +5,7 @@ use std::{
     Path,
     PathBuf,
   },
-  process,
+  process::ExitCode,
 };
 
 use pound::Parse as _;
@@ -37,20 +37,23 @@ const COMPLETIONS: [(caress::Shell, &str); 6] = [
   (caress::Shell::Nu, "watt.nu"),
 ];
 
-fn main() {
+#[expect(clippy::print_stderr, reason = "CLI errors are reported to stderr")]
+fn main() -> ExitCode {
   let cli = Cli::parse();
 
   match cli.command {
     Command::Dist { completions_dir } => {
       if let Err(error) = create_dist_files(&completions_dir) {
         eprintln!("error creating distribution files: {error}");
-        process::exit(1);
+        return ExitCode::FAILURE;
       }
     },
   }
+  ExitCode::SUCCESS
 }
 
 /// Create distribution files.
+#[expect(clippy::print_stdout, reason = "CLI progress is written to stdout")]
 fn create_dist_files(
   completions_dir: &Path,
 ) -> Result<(), Box<dyn error::Error>> {

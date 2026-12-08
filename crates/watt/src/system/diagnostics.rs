@@ -70,10 +70,15 @@ impl PollingDiagnostics {
     };
     let volatility_factor = volatility_factor(volatility);
     let requested = (base * idle_factor * volatility_factor).max(1.0);
+    #[expect(
+      clippy::suboptimal_flops,
+      reason = "Fusing the operations changes how polling delays are rounded"
+    )]
     let smoothed = previous.map_or(requested, |delay| {
       requested * 0.3 + delay.as_secs_f64() * 0.7
     });
-    let clamped = smoothed.clamp(1.0, MAX_POLL_INTERVAL_SECONDS as f64);
+    let maximum = Duration::from_secs(MAX_POLL_INTERVAL_SECONDS);
+    let clamped = smoothed.clamp(1.0, maximum.as_secs_f64());
     Self {
       base_interval_seconds: base,
       current_interval_seconds: previous

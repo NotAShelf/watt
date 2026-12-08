@@ -101,10 +101,9 @@ fn setting_cpus_lists_every_cpu_sharing_a_policy() {
     ),
     [1]
   );
-  assert!(
-    state
-      .setting_cpus(&fixture.path("/proc/sys/vm/dirty_ratio"))
-      .is_empty()
+  assert_eq!(
+    state.setting_cpus(&fixture.path("/proc/sys/vm/dirty_ratio")),
+    Vec::<u32>::new()
   );
 }
 
@@ -168,7 +167,7 @@ async fn boost_degradation_notifies_clients_and_recovers() {
       "net.hadess.PowerProfiles",
       "/net/hadess/PowerProfiles",
       Duration::from_secs(5),
-      client.connection.clone(),
+      Arc::clone(&client.connection),
     );
     let property_match = client
       .connection
@@ -186,19 +185,19 @@ async fn boost_degradation_notifies_clients_and_recovers() {
         .unwrap(),
       0
     );
-    assert!(
+    assert_eq!(
       proxy
         .get::<String>(watt::INTERFACE, "LatestError")
         .await
-        .unwrap()
-        .is_empty()
+        .unwrap(),
+      ""
     );
-    assert!(
+    assert_eq!(
       ppd
         .get::<String>(ppd::INTERFACE, "PerformanceDegraded")
         .await
-        .unwrap()
-        .is_empty()
+        .unwrap(),
+      ""
     );
     let initial: Vec<PropMap> = proxy
       .get(watt::INTERFACE, "DegradedConditions")
@@ -246,7 +245,7 @@ async fn boost_degradation_notifies_clients_and_recovers() {
           .get::<u32>(watt::INTERFACE, "ErrorCount")
           .await
           .unwrap(),
-        expected_conditions as u32
+        u32::try_from(expected_conditions).unwrap()
       );
       let latest = proxy
         .get::<String>(watt::INTERFACE, "LatestError")
@@ -293,7 +292,7 @@ async fn start_watt_server(
 ) {
   let (resource, connection) = bus.raw_connection();
   let client = bus.connect();
-  let state = state.clone();
+  let state = Arc::clone(state);
   let server = tokio::spawn(async move {
     // Keep the notification channels open for the lifetime of the server.
     let (_updates, applied_rules) = watch::channel(Vec::new());
@@ -313,7 +312,7 @@ async fn start_watt_server(
     watt::INTERFACE,
     watt::PATH,
     Duration::from_secs(5),
-    client.connection.clone(),
+    Arc::clone(&client.connection),
   );
   (server, client, proxy)
 }
@@ -323,7 +322,7 @@ async fn wait_native_service(connection: &Arc<SyncConnection>) {
     "org.freedesktop.DBus",
     "/org/freedesktop/DBus",
     Duration::from_secs(5),
-    connection.clone(),
+    Arc::clone(connection),
   );
   loop {
     let (owned,): (bool,) = bus
@@ -378,20 +377,17 @@ async fn assert_selected_boost(
     .filter(|device| prop_cast::<String>(device, "name").unwrap() == "boost")
     .map(|device| prop_cast::<String>(device, "path").unwrap().clone())
     .collect();
-  match expected {
-    Some((scope, inverted, path)) => {
-      assert_eq!(prop_cast::<String>(&boost, "scope").unwrap(), scope);
-      assert_eq!(*prop_cast::<bool>(&boost, "inverted").unwrap(), inverted);
-      assert_eq!(
-        prop_cast::<Vec<String>>(&boost, "control-paths").unwrap(),
-        &[path]
-      );
-      assert_eq!(paths, [path]);
-    },
-    None => {
-      assert!(boost.is_empty());
-      assert!(paths.is_empty());
-    },
+  if let Some((scope, inverted, path)) = expected {
+    assert_eq!(prop_cast::<String>(&boost, "scope").unwrap(), scope);
+    assert_eq!(*prop_cast::<bool>(&boost, "inverted").unwrap(), inverted);
+    assert_eq!(
+      prop_cast::<Vec<String>>(&boost, "control-paths").unwrap(),
+      &[path]
+    );
+    assert_eq!(paths, [path]);
+  } else {
+    assert!(boost.is_empty());
+    assert_eq!(paths, Vec::<String>::new());
   }
 }
 
@@ -674,7 +670,7 @@ fn shutdown_restores_audio_and_platform_controls() {
   assert_eq!(stdfs::read_to_string(timeout).unwrap(), "0");
   assert_eq!(stdfs::read_to_string(reset).unwrap(), "N");
   assert_eq!(stdfs::read_to_string(profile).unwrap(), "balanced");
-  assert!(fs::applied_settings().is_empty());
+  assert_eq!(fs::applied_settings(), Vec::<fs::AppliedSetting>::new());
 }
 
 #[test]
@@ -711,7 +707,7 @@ fn failed_rule_does_not_override_lower_priority_actions_and_recovers() {
       expected
     );
     assert_eq!(failures.errors.is_empty(), expected == "performance");
-    high.audio = Default::default();
+    high.audio = config::AudioDelta::default();
   }
 }
 
@@ -781,7 +777,7 @@ async fn reload_restores_a_cpu_control_removed_from_the_rules() {
     assert_eq!(stdfs::read_to_string(&governor).unwrap(), expected);
   }
   assert_eq!(fixture.write_count(&governor), 2);
-  assert!(fs::applied_settings().is_empty());
+  assert_eq!(fs::applied_settings(), Vec::<fs::AppliedSetting>::new());
 }
 
 #[cfg(feature = "metrics")]
@@ -870,8 +866,8 @@ fn missing_hardware_records_multiple_scan_failures() {
 fn daemon_state_retains_recent_errors_in_latest_first_order() {
   let mut failures = RuntimeFailures::default();
   failures.begin_iteration();
-  failures.record("first", misstep::report!("one"));
-  failures.record("second", misstep::report!("two"));
+  failures.record("first", &misstep::report!("one"));
+  failures.record("second", &misstep::report!("two"));
   let mut state = DaemonState::new(String::new(), &[]);
   state.update_system(&System::default(), Vec::new(), None, &failures);
   assert_eq!(state.recent_errors().len(), 2);
@@ -884,8 +880,8 @@ fn repeated_runtime_failures_are_counted_as_one_condition() {
   let mut failures = RuntimeFailures::default();
 
   failures.begin_iteration();
-  failures.record("CPU 0 governor", misstep::report!("rejected"));
-  failures.record("CPU 0 governor", misstep::report!("rejected"));
+  failures.record("CPU 0 governor", &misstep::report!("rejected"));
+  failures.record("CPU 0 governor", &misstep::report!("rejected"));
 
   assert_eq!(failures.errors.len(), 1);
   let failure = failures.errors.values().next().unwrap();
@@ -942,7 +938,7 @@ fn policy_ownership_survives_one_member_but_not_policy_removal() {
 
   stdfs::remove_dir_all(fixture.path("/sys/devices/system/cpu/cpu1")).unwrap();
   system.scan_cpus().unwrap();
-  assert!(fs::applied_settings().is_empty());
+  assert_eq!(fs::applied_settings(), Vec::<fs::AppliedSetting>::new());
 
   fixture.policy(0, &[0], "intel_pstate");
   let governor = policy.join("scaling_governor");
@@ -1048,6 +1044,6 @@ fn capabilities_include_per_cpu_controls_without_cpufreq() {
 
   assert!(cpus[2].policy.is_none());
   assert!(!cpus[2].frequency_control);
-  assert!(cpus[2].governors.is_empty());
-  assert!(!cpus[2].epbs.is_empty());
+  assert_eq!(cpus[2].governors, Vec::<String>::new());
+  assert_ne!(cpus[2].epbs, Vec::<String>::new());
 }

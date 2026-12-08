@@ -10,6 +10,7 @@ use dbus::{
   nonblock::SyncConnection,
 };
 use dbus_crossroads::{
+  Crossroads,
   IfaceBuilder,
   MethodErr,
 };
@@ -63,6 +64,20 @@ pub(crate) trait HasState: Send + 'static {
   fn state(&self) -> &Arc<RwLock<DaemonState>>;
 }
 
+#[expect(
+  clippy::expect_used,
+  reason = "the interface token and its data are registered together"
+)]
+pub(crate) fn interface_data<I: HasState + Clone>(
+  crossroads: &mut Crossroads,
+  path: &dbus::Path<'static>,
+) -> I {
+  crossroads
+    .data_mut::<I>(path)
+    .expect("registered D-Bus interface has matching path data")
+    .clone()
+}
+
 pub(crate) fn property_from_state<I, T>(
   builder: &mut IfaceBuilder<I>,
   name: &str,
@@ -74,7 +89,7 @@ pub(crate) fn property_from_state<I, T>(
   builder
     .property::<T, _>(name)
     .get_async(move |mut context, data: &mut I| {
-      let state = data.state().clone();
+      let state = Arc::clone(data.state());
       async move {
         let value = value(&*state.read().await);
         context.reply(Ok(value))

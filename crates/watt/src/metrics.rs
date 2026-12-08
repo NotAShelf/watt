@@ -1,5 +1,8 @@
 use std::{
-  fmt::Write as _,
+  fmt::{
+    Display,
+    Write as _,
+  },
   net::SocketAddr,
   sync::Arc,
   thread,
@@ -21,6 +24,12 @@ use crate::{
   system::DaemonState,
 };
 
+/// Starts the Prometheus metrics HTTP server in a background thread.
+///
+/// # Errors
+///
+/// Returns an error if the server cannot bind to the configured address or
+/// the server thread cannot be spawned.
 pub fn start(
   config: &config::MetricsConfig,
   state: Arc<RwLock<DaemonState>>,
@@ -34,19 +43,23 @@ pub fn start(
 
   thread::Builder::new()
     .name("watt-metrics".to_owned())
-    .spawn(move || serve(server, state))
+    .spawn(move || serve(&server, &state))
     .context("failed to spawn metrics server thread")?;
 
-  log::info!("serving Prometheus metrics at http://{address}/metrics",);
+  log::info!("serving Prometheus metrics at http://{address}/metrics");
 
   Ok(())
 }
 
-fn serve(server: Server, state: Arc<RwLock<DaemonState>>) {
+fn serve(server: &Server, state: &RwLock<DaemonState>) {
   for request in server.incoming_requests() {
     let response =
       if request.method() == &Method::Get && request.url() == "/metrics" {
-        let metrics = render_metrics(&state);
+        let metrics = render_metrics(state);
+        #[expect(
+          clippy::expect_used,
+          reason = "The constant header name and value are valid ASCII"
+        )]
         let content_type = Header::from_bytes(
           b"Content-Type",
           b"text/plain; version=0.0.4; charset=utf-8",
@@ -71,17 +84,23 @@ fn render_metrics(state: &RwLock<DaemonState>) -> String {
   let mut metrics = String::new();
   render_daemon_health(&mut metrics, &state);
 
+  #[expect(
+    clippy::cast_precision_loss,
+    reason = "Keep the Prometheus floating-point representation of counts"
+  )]
+  let (rule_count, cpu_count) =
+    (state.rule_count() as f64, state.cpu_count() as f64);
   gauge(
     &mut metrics,
     "watt_rule_count",
     "Configured daemon rule count.",
-    state.rule_count() as f64,
+    rule_count,
   );
   gauge(
     &mut metrics,
     "watt_cpu_count",
     "Detected CPU count.",
-    state.cpu_count() as f64,
+    cpu_count,
   );
 
   if let Some(cpu_log) = state.latest_cpu_log() {
@@ -112,7 +131,7 @@ fn render_metrics(state: &RwLock<DaemonState>) -> String {
     &mut metrics,
     "watt_power_supply_discharging",
     "Whether the system is currently discharging.",
-    u8::from(state.is_discharging()) as f64,
+    f64::from(u8::from(state.is_discharging())),
   );
 
   let profile_metric = "watt_active_profile";
@@ -124,8 +143,9 @@ fn render_metrics(state: &RwLock<DaemonState>) -> String {
   );
 
   let active_profile = state.active_profile();
+  drop(state);
   for profile in profile::PowerProfile::all() {
-    let value = u8::from(profile == active_profile) as f64;
+    let value = f64::from(u8::from(profile == active_profile));
     labelled_metric(
       &mut metrics,
       profile_metric,
@@ -140,16 +160,18 @@ fn render_metrics(state: &RwLock<DaemonState>) -> String {
 
 fn render_daemon_health(metrics: &mut String, state: &DaemonState) {
   let polling = state.polling_diagnostics();
+  let error_count = state.error_count();
+  gauge(
+    metrics,
+    "watt_runtime_error_count",
+    "Active runtime failure count, limited to 32.",
+    error_count,
+  );
   for (name, help, value) in [
-    (
-      "watt_runtime_error_count",
-      "Active runtime failure count, limited to 32.",
-      state.error_count() as f64,
-    ),
     (
       "watt_healthy",
       "Whether the latest evaluation has no active runtime failures.",
-      u8::from(state.error_count() == 0) as f64,
+      f64::from(u8::from(error_count == 0)),
     ),
     (
       "watt_poll_base_interval_seconds",
@@ -196,28 +218,37 @@ fn render_daemon_health(metrics: &mut String, state: &DaemonState) {
       "Latest scan, evaluation and application elapsed time.",
       polling.evaluation_elapsed_seconds,
     ),
-    (
-      "watt_cpu_sample_count",
-      "Recent CPU samples used for polling diagnostics.",
-      polling.cpu_sample_count as f64,
-    ),
-    (
-      "watt_duration_metrics_available",
-      "Available configured duration metric count, limited to 32.",
-      polling
-        .duration_metrics
-        .iter()
-        .filter(|metric| metric.available)
-        .count() as f64,
-    ),
-    (
-      "watt_duration_metrics_omitted",
-      "Configured duration requirement occurrences omitted from the snapshot.",
-      polling.duration_metrics_omitted as f64,
-    ),
   ] {
     gauge(metrics, name, help, value);
   }
+  gauge(
+    metrics,
+    "watt_cpu_sample_count",
+    "Recent CPU samples used for polling diagnostics.",
+    polling.cpu_sample_count,
+  );
+  gauge(
+    metrics,
+    "watt_duration_metrics_available",
+    "Available configured duration metric count, limited to 32.",
+    polling
+      .duration_metrics
+      .iter()
+      .filter(|metric| metric.available)
+      .count(),
+  );
+  #[expect(
+    clippy::cast_precision_loss,
+    reason = "Keep the Prometheus floating-point representation of counts"
+  )]
+  let duration_metrics_omitted = polling.duration_metrics_omitted as f64;
+  gauge(
+    metrics,
+    "watt_duration_metrics_omitted",
+    "Configured duration requirement occurrences omitted from the snapshot.",
+    duration_metrics_omitted,
+  );
+
   let name = "watt_evaluations_total";
   metric_header(
     metrics,
@@ -225,6 +256,10 @@ fn render_daemon_health(metrics: &mut String, state: &DaemonState) {
     "Completed daemon evaluations including degraded evaluations.",
     "counter",
   );
+  #[expect(
+    clippy::cast_precision_loss,
+    reason = "Prometheus samples the cumulative u64 counter as f64"
+  )]
   let value = state.evaluation_count() as f64;
   let _ = writeln!(metrics, "{name} {value}");
 }
@@ -233,7 +268,7 @@ fn metric_header(metrics: &mut String, name: &str, help: &str, kind: &str) {
   let _ = writeln!(metrics, "# HELP {name} {help}\n# TYPE {name} {kind}");
 }
 
-fn gauge(metrics: &mut String, name: &str, help: &str, value: f64) {
+fn gauge(metrics: &mut String, name: &str, help: &str, value: impl Display) {
   metric_header(metrics, name, help, "gauge");
   let _ = writeln!(metrics, "{name} {value}");
 }

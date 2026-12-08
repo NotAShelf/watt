@@ -1,9 +1,14 @@
-#![allow(dead_code)]
+#![cfg(test)]
+#![allow(
+  dead_code,
+  reason = "integration test binaries use different subsets of this fixture"
+)]
 
 mod process;
 
 use std::{
   collections::HashMap,
+  fmt::Write as _,
   fs,
   future::Future,
   os::unix::fs::{
@@ -120,7 +125,7 @@ impl Connection {
     })
   }
 
-  pub fn inner(&self) -> &Arc<SyncConnection> {
+  pub const fn inner(&self) -> &Arc<SyncConnection> {
     &self.inner
   }
 }
@@ -138,7 +143,7 @@ impl ServiceProxy {
       self.destination,
       self.path,
       DEADLINE,
-      self.connection.inner.clone(),
+      Arc::clone(&self.connection.inner),
     )
   }
 
@@ -255,7 +260,7 @@ pub fn assert_success(output: &Output) {
   );
 }
 
-pub fn assert_denied(error: dbus::Error) {
+pub fn assert_denied(error: &dbus::Error) {
   assert_eq!(
     error.name(),
     Some("org.freedesktop.DBus.Error.AccessDenied"),
@@ -433,8 +438,8 @@ impl Harness {
     let mut stat = String::from("cpu 1 0 1 8 0 0 0 0\n");
     let mut info = String::new();
     for cpu in cpus {
-      stat.push_str(&format!("cpu{cpu} 1 0 1 8 0 0 0 0\n"));
-      info.push_str(&format!("processor : {cpu}\n\n"));
+      writeln!(stat, "cpu{cpu} 1 0 1 8 0 0 0 0").unwrap();
+      writeln!(info, "processor : {cpu}\n").unwrap();
     }
     self.write("/proc/stat", stat);
     self.write("/proc/cpuinfo", info);
@@ -520,8 +525,8 @@ impl Harness {
       "/org/freedesktop/PolicyKit1/Authority",
       &[interface],
       MockAuthority {
-        allowed: self.allowed.clone(),
-        actions: self.actions.clone(),
+        allowed: Arc::clone(&self.allowed),
+        actions: Arc::clone(&self.actions),
       },
     );
     authority.inner.start_receive(
@@ -557,7 +562,7 @@ impl Harness {
   /// Wait until the daemon owns its bus name and has polled the CPUs once.
   async fn wait_initial_poll(&mut self) {
     let connection = self.connection();
-    let proxy = native(&connection).await;
+    let proxy = native(&connection);
     bounded(async {
       let mut ticks = interval(Duration::from_millis(10));
       loop {
@@ -613,12 +618,14 @@ impl Harness {
 
   /// Opening a nonblocking writer succeeds only once the daemon is reading.
   pub async fn fifo_reader(&mut self, path: &str) -> fs::File {
+    let nonblock = i32::try_from(OFlags::NONBLOCK.bits())
+      .expect("O_NONBLOCK fits in a C int");
     let mut writer = None;
     eventually("daemon attached to FIFO", || {
       self.assert_running();
       match fs::OpenOptions::new()
         .write(true)
-        .custom_flags(OFlags::NONBLOCK.bits() as i32)
+        .custom_flags(nonblock)
         .open(self.path(path))
       {
         Ok(file) => {
@@ -668,12 +675,11 @@ impl Harness {
   }
 }
 
-fn proxy(connection: &Connection, name: &'static str) -> ServiceProxy {
-  let path = match name {
-    "dev.notashelf.Watt" => "/dev/notashelf/Watt",
-    "net.hadess.PowerProfiles" => "/net/hadess/PowerProfiles",
-    _ => unreachable!(),
-  };
+fn proxy(
+  connection: &Connection,
+  name: &'static str,
+  path: &'static str,
+) -> ServiceProxy {
   ServiceProxy {
     connection: connection.clone(),
     destination: name,
@@ -682,12 +688,16 @@ fn proxy(connection: &Connection, name: &'static str) -> ServiceProxy {
   }
 }
 
-pub async fn native(connection: &Connection) -> ServiceProxy {
-  proxy(connection, "dev.notashelf.Watt")
+pub fn native(connection: &Connection) -> ServiceProxy {
+  proxy(connection, "dev.notashelf.Watt", "/dev/notashelf/Watt")
 }
 
-pub async fn ppd(connection: &Connection) -> ServiceProxy {
-  proxy(connection, "net.hadess.PowerProfiles")
+pub fn ppd(connection: &Connection) -> ServiceProxy {
+  proxy(
+    connection,
+    "net.hadess.PowerProfiles",
+    "/net/hadess/PowerProfiles",
+  )
 }
 
 pub fn rule(name: &str, actions: &str) -> String {

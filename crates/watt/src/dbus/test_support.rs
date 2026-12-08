@@ -40,7 +40,7 @@ fn bus_config(runtime: &Path) -> String {
   )
 }
 
-pub(crate) struct TestBus {
+pub struct TestBus {
   child:       Child,
   pub address: String,
   _runtime:    tempfile::TempDir,
@@ -97,7 +97,7 @@ impl Drop for TestBus {
   }
 }
 
-pub(crate) struct TestConnection {
+pub struct TestConnection {
   pub connection: Arc<SyncConnection>,
   resource:       JoinHandle<()>,
 }

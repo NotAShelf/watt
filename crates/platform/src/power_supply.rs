@@ -89,10 +89,12 @@ impl hash::Hash for PowerSupply {
 }
 
 impl PowerSupply {
+  #[must_use]
   pub fn is_system_battery(&self) -> bool {
     self.type_ == "Battery" && !self.is_from_peripheral
   }
 
+  #[must_use]
   pub fn is_ac(&self) -> bool {
     !self.is_from_peripheral
       && (matches!(
@@ -138,7 +140,13 @@ fn threshold_percentage(value: f64) -> misstep::Result<u8> {
       "charge threshold must represent an integer percentage from 0 to 100"
     );
   }
-  Ok(percent as u8)
+  #[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the rounded percentage is in 0..=100"
+  )]
+  let percent = percent as u8;
+  Ok(percent)
 }
 
 /// Discovered power supplies and errors from incomplete discovery.
@@ -146,6 +154,11 @@ pub type PowerSupplyInventory = fs::Inventory<PowerSupply>;
 
 impl PowerSupplyInventory {
   /// Reads power-supply capabilities and telemetry without changing settings.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the power-supply sysfs directory is missing or
+  /// cannot be opened. Individual scan failures are recorded in the inventory.
   pub fn scan() -> misstep::Result<Self> {
     Self::scan_in(Path::new(POWER_SUPPLY_PATH))
   }
@@ -197,7 +210,13 @@ impl PowerSupplyInventory {
 }
 
 impl PowerSupply {
-  pub fn all() -> misstep::Result<Vec<PowerSupply>> {
+  /// Lists discovered power supplies, logging individual scan failures.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the power-supply sysfs directory is missing or
+  /// cannot be opened.
+  pub fn all() -> misstep::Result<Vec<Self>> {
     let inventory = PowerSupplyInventory::scan()?;
     for failure in &inventory.failures {
       log::warn!("{failure}");
@@ -236,20 +255,20 @@ impl PowerSupply {
     full_property: &str,
     design_property: &str,
   ) -> misstep::Result<Option<f64>> {
-    let full = self.read_telemetry_n::<u64>(full_property)?;
-    let design = self.read_telemetry_n::<u64>(design_property)?;
+    let full = self.read_telemetry_n::<u32>(full_property)?;
+    let design = self.read_telemetry_n::<u32>(design_property)?;
 
     Ok(
       full
         .zip(design)
         .filter(|(_, design)| *design != 0)
-        .map(|(full, design)| full as f64 / design as f64),
+        .map(|(full, design)| f64::from(full) / f64::from(design)),
     )
   }
 
   fn scan_health(&self) -> misstep::Result<Option<f64>> {
-    if let Some(health) = self.read_telemetry_n::<u64>("state_of_health")? {
-      return Ok(Some(health as f64 / 100.0));
+    if let Some(health) = self.read_telemetry_n::<u32>("state_of_health")? {
+      return Ok(Some(f64::from(health) / 100.0));
     }
 
     if let Some(health) =
@@ -343,9 +362,9 @@ impl PowerSupply {
         .with_context(|| format!("failed to read {self} charge status"))?;
 
       self.charge_percent = self
-        .read_telemetry_n::<u64>("capacity")
+        .read_telemetry_n::<u32>("capacity")
         .with_context(|| format!("failed to read {self} charge percent"))?
-        .map(|percent| percent as f64 / 100.0);
+        .map(|percent| f64::from(percent) / 100.0);
 
       self.cycles = self
         .read_telemetry_n::<u64>("cycle_count")
@@ -366,46 +385,44 @@ impl PowerSupply {
 
       self.charge_threshold_start = if let Some(config) = self.threshold_config
       {
-        fs::read_n::<u64>(self.path.join(config.path_start))
+        fs::read_n::<u32>(self.path.join(config.path_start))
           .with_context(|| {
             format!("failed to read {self} charge threshold start")
           })?
-          .map_or(0.0, |percent| percent as f64 / 100.0)
+          .map_or(0.0, |percent| f64::from(percent) / 100.0)
       } else {
         0.0
       };
 
       self.charge_threshold_end = if let Some(config) = self.threshold_config {
-        fs::read_n::<u64>(self.path.join(config.path_end))
+        fs::read_n::<u32>(self.path.join(config.path_end))
           .with_context(|| {
             format!("failed to read {self} charge threshold end")
           })?
-          .map_or(1.0, |percent| percent as f64 / 100.0)
+          .map_or(1.0, |percent| f64::from(percent) / 100.0)
       } else {
         1.0
       };
 
-      self.drain_rate_watts = match self
-        .read_telemetry_n::<i64>("power_now")
+      self.drain_rate_watts = if let Some(drain) = self
+        .read_telemetry_n::<i32>("power_now")
         .with_context(|| format!("failed to read {self} power drain"))?
       {
-        Some(drain) => Some(drain as f64 / 1e6),
+        Some(f64::from(drain) / 1e6)
+      } else {
+        let current_ua = self
+          .read_telemetry_n::<i32>("current_now")
+          .with_context(|| format!("failed to read {self} current"))?;
 
-        None => {
-          let current_ua = self
-            .read_telemetry_n::<i32>("current_now")
-            .with_context(|| format!("failed to read {self} current"))?;
+        let voltage_uv = self
+          .read_telemetry_n::<i32>("voltage_now")
+          .with_context(|| format!("failed to read {self} voltage"))?;
 
-          let voltage_uv = self
-            .read_telemetry_n::<i32>("voltage_now")
-            .with_context(|| format!("failed to read {self} voltage"))?;
-
-          current_ua.zip(voltage_uv).map(|(current, voltage)| {
-            // Power (W) = Voltage (V) * Current (A)
-            // (v / 1e6 V) * (c / 1e6 A) = (v * c / 1e12) W
-            current as f64 * voltage as f64 / 1e12
-          })
-        },
+        current_ua.zip(voltage_uv).map(|(current, voltage)| {
+          // Power (W) = Voltage (V) * Current (A)
+          // (v / 1e6 V) * (c / 1e6 A) = (v * c / 1e12) W
+          f64::from(current) * f64::from(voltage) / 1e12
+        })
       };
 
       log::debug!(
@@ -418,12 +435,14 @@ impl PowerSupply {
     Ok(())
   }
 
+  #[must_use]
   pub fn charge_threshold_path_start(&self) -> Option<PathBuf> {
     self
       .threshold_config
       .map(|config| self.path.join(config.path_start))
   }
 
+  #[must_use]
   pub fn charge_threshold_path_end(&self) -> Option<PathBuf> {
     self
       .threshold_config
@@ -451,6 +470,12 @@ impl PowerSupply {
     Ok(f64::from(percent) / 100.0)
   }
 
+  /// Sets the charge start threshold as a fraction from `0.0` to `1.0`.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the fraction does not represent a whole percentage,
+  /// is out of range, or the start threshold control cannot be updated.
   pub fn set_charge_threshold_start(
     &mut self,
     charge_threshold_start: f64,
@@ -463,6 +488,12 @@ impl PowerSupply {
     Ok(())
   }
 
+  /// Sets the charge end threshold as a fraction from `0.0` to `1.0`.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the fraction does not represent a whole percentage,
+  /// is out of range, or the end threshold control cannot be updated.
   pub fn set_charge_threshold_end(
     &mut self,
     charge_threshold_end: f64,
@@ -475,6 +506,13 @@ impl PowerSupply {
     Ok(())
   }
 
+  /// Lists the available ACPI platform profiles, or an empty list if the
+  /// kernel does not expose profile choices.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the ACPI profile choices file cannot be read for a
+  /// reason other than being absent.
   pub fn get_available_platform_profiles() -> misstep::Result<Vec<String>> {
     log::trace!("reading available platform profiles");
 
@@ -501,6 +539,11 @@ impl PowerSupply {
   /// Also see [`The Kernel docs`] for this.
   ///
   /// [`The Kernel docs`]: <https://docs.kernel.org/userspace-api/sysfs-platform_profile.html>
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the profile is not listed as available, the profile
+  /// choices cannot be read, or the active profile cannot be updated.
   pub fn set_platform_profile(profile: &str) -> misstep::Result<()> {
     log::trace!("setting platform profile to '{profile}'");
 
@@ -523,6 +566,11 @@ impl PowerSupply {
     )
   }
 
+  /// Reads the current ACPI platform profile.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the platform profile file is missing or unreadable.
   pub fn platform_profile() -> misstep::Result<String> {
     log::trace!("reading current platform profile");
 
@@ -545,6 +593,13 @@ fs::impl_delta!(Delta {
 });
 
 impl Delta {
+  /// Validates both configured charge thresholds before applying either.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if a threshold does not represent a whole percentage
+  /// from 0 to 100 or its control cannot be updated. A start threshold change
+  /// remains in effect if updating the end threshold fails.
   pub fn apply(&self, power_supply: &mut PowerSupply) -> misstep::Result<()> {
     let start = self.charge_threshold_start.as_ref();
     let end = self.charge_threshold_end.as_ref();

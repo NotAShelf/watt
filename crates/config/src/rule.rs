@@ -49,6 +49,7 @@ pub struct EvaluatedRule {
 }
 
 impl EvaluatedRule {
+  #[must_use]
   pub fn empty(state: &EvalState<'_, '_>) -> Self {
     Self {
       cpu: empty_deltas(state.cpus),
@@ -114,6 +115,12 @@ fn merge_deltas<K: Eq + Hash, V: Default>(
 
 impl Rule {
   /// Evaluates a matching rule without applying or merging any actions.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if evaluating the `if` condition fails, if it produces
+  /// a non-boolean value, or if any action of a matching rule fails to
+  /// evaluate or validate.
   pub fn evaluate(
     &self,
     state: &EvalState<'_, '_>,
@@ -168,7 +175,10 @@ mod tests {
   use std::collections::HashSet;
 
   use super::*;
-  use crate::test_support::with_cpu_state;
+  use crate::{
+    AudioDelta,
+    test_support::with_cpu_state,
+  };
 
   #[test]
   fn invalid_audio_action_rejects_entire_rule() {
@@ -180,7 +190,7 @@ mod tests {
       .unwrap();
       let error = rule.evaluate(state).err().expect("invalid audio action");
       assert!(format!("{error}").contains("audio"));
-      rule.audio = Default::default();
+      rule.audio = AudioDelta::default();
       let result = rule.evaluate(state).unwrap().unwrap();
       assert_eq!(
         result.cpu_global.turbo.map(|setting| setting.value),

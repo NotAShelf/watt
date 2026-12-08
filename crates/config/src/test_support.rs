@@ -15,7 +15,7 @@ use super::{
 };
 use crate::PowerProfile;
 
-pub(super) fn with_cpu_state(
+pub fn with_cpu_state(
   cpus: &HashSet<Arc<cpu::Cpu>>,
   test: impl FnOnce(&EvalState<'_, '_>),
 ) {

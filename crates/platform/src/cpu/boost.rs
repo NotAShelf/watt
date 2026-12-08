@@ -30,7 +30,7 @@ pub struct BoostCapabilities {
 
 impl Cpu {
   pub fn boost_capabilities<'a>(
-    cpus: impl Iterator<Item = &'a Cpu>,
+    cpus: impl Iterator<Item = &'a Self>,
   ) -> Option<BoostCapabilities> {
     BoostCapabilities::discover(cpus)
   }
@@ -62,6 +62,12 @@ impl BoostCapabilities {
     })
   }
 
+  /// Reports whether boost is enabled on every selected control.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if a control is missing, cannot be read, or contains a
+  /// value other than `0` or `1`.
   pub fn read(&self) -> misstep::Result<bool> {
     let mut enabled = true;
     for path in &self.paths {
@@ -77,7 +83,7 @@ impl BoostCapabilities {
   }
 
   pub(super) fn write(&self, enabled: bool) -> misstep::Result<()> {
-    let value = if enabled != self.inverted { "1" } else { "0" };
+    let value = if enabled == self.inverted { "0" } else { "1" };
     let failures: Vec<_> = self
       .paths
       .iter()

@@ -11,7 +11,7 @@ use misstep::{
 
 use crate::fs;
 
-#[derive(Default, Debug, Clone, PartialEq)]
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub struct Delta {
   pub dirty_bytes:                 Option<fs::Setting<u64>>,
@@ -32,6 +32,12 @@ fs::impl_delta!(Delta {
 });
 
 impl Delta {
+  /// Checks the configured dirty-page limits and transparent hugepage modes.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if either dirty-page limit is specified as both bytes
+  /// and a ratio, or a transparent hugepage mode is unrecognized.
   pub fn validate(&self) -> misstep::Result<()> {
     if self.dirty_bytes.is_some() && self.dirty_ratio.is_some() {
       bail!("`vm.dirty-bytes` conflicts with `vm.dirty-ratio`");
@@ -56,6 +62,13 @@ impl Delta {
     Ok(())
   }
 
+  /// Validates and applies the configured virtual memory settings.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if [`Self::validate`] fails or a required sysctl or
+  /// transparent hugepage control cannot be updated. A write failure does
+  /// not roll back earlier settings.
   pub fn apply(&self) -> misstep::Result<()> {
     self.validate()?;
 
@@ -85,6 +98,11 @@ impl Delta {
   }
 }
 
+/// Checks the requested transparent hugepage mode.
+///
+/// # Errors
+///
+/// Returns an error unless `value` is `always`, `madvise`, or `never`.
 pub fn validate_hugepage_mode(value: &str) -> misstep::Result<()> {
   if !matches!(value, "always" | "madvise" | "never") {
     bail!("invalid `vm.transparent-hugepages`: {value}");
@@ -92,6 +110,12 @@ pub fn validate_hugepage_mode(value: &str) -> misstep::Result<()> {
   Ok(())
 }
 
+/// Checks the requested transparent hugepage defragmentation mode.
+///
+/// # Errors
+///
+/// Returns an error unless `value` is `always`, `defer`, `defer+madvise`,
+/// `madvise`, or `never`.
 pub fn validate_hugepage_defrag(value: &str) -> misstep::Result<()> {
   if !matches!(
     value,

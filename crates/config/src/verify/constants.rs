@@ -19,11 +19,11 @@ pub(super) enum Constant<'a> {
   Boolean(bool),
   Number(f64),
   String(&'a str),
-  List(Vec<Constant<'a>>),
+  List(Vec<Self>),
 }
 
 impl Constant<'_> {
-  pub(super) fn kind(&self) -> Option<&'static str> {
+  pub(super) const fn kind(&self) -> Option<&'static str> {
     match self {
       Self::Boolean(_) => Some("boolean"),
       Self::Number(_) => Some("number"),
@@ -74,9 +74,10 @@ pub(super) fn active_expression(
     else {
       return Some(expression);
     };
-    expression = match boolean(condition)? {
-      true => consequence,
-      false => alternative.as_deref()?,
+    expression = if boolean(condition)? {
+      consequence
+    } else {
+      alternative.as_deref()?
     };
   }
   None

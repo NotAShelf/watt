@@ -13,9 +13,9 @@ use dbus::{
 use dbus_tokio::connection;
 use tokio::task::JoinHandle;
 
-pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(10);
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub(crate) struct Connection {
+pub struct Connection {
   inner:    Arc<SyncConnection>,
   resource: JoinHandle<()>,
 }
@@ -30,7 +30,7 @@ impl Connection {
     Ok(Self { inner, resource })
   }
 
-  pub(crate) fn inner(&self) -> &Arc<SyncConnection> {
+  pub(crate) const fn inner(&self) -> &Arc<SyncConnection> {
     &self.inner
   }
 
@@ -39,7 +39,7 @@ impl Connection {
     destination: &'a str,
     path: &'a str,
   ) -> Proxy<'a, Arc<SyncConnection>> {
-    Proxy::new(destination, path, CALL_TIMEOUT, self.inner.clone())
+    Proxy::new(destination, path, CALL_TIMEOUT, Arc::clone(&self.inner))
   }
 }
 

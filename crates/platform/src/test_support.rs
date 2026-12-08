@@ -44,7 +44,19 @@ pub struct SystemFixture {
   previous_io: BTreeMap<PathBuf, FileBehavior>,
 }
 
+#[expect(
+  clippy::expect_used,
+  clippy::unwrap_used,
+  reason = "fixture setup failures should fail the test immediately"
+)]
 impl SystemFixture {
+  /// Creates and installs a fixture for the current test thread.
+  ///
+  /// # Panics
+  ///
+  /// Panics if the temporary root or its initial inventory directories
+  /// cannot be created.
+  #[must_use]
   pub fn new() -> Self {
     let root = tempfile::tempdir().expect("create system fixture");
     for directory in ["sys/block", "sys/bus/usb/devices", "sys/class/drm"] {
@@ -70,6 +82,12 @@ impl SystemFixture {
       .join(path.strip_prefix("/").unwrap_or(path))
   }
 
+  /// Writes a fixture file, creating its parent directories as needed.
+  ///
+  /// # Panics
+  ///
+  /// Panics if the resolved path has no parent, a parent directory cannot
+  /// be created, or writing the file fails.
   pub fn write(&self, path: impl AsRef<Path>, value: impl AsRef<[u8]>) {
     let path = self.path(path);
     fs::create_dir_all(path.parent().expect("fixture path has a parent"))
@@ -77,6 +95,11 @@ impl SystemFixture {
     fs::write(path, value).unwrap();
   }
 
+  /// Rejects writes that would make the fixture minimum exceed its maximum.
+  ///
+  /// # Panics
+  ///
+  /// Panics if either fixture path is missing or cannot be canonicalized.
   pub fn enforce_bounds(
     &self,
     minimum: impl AsRef<Path>,
@@ -92,6 +115,11 @@ impl SystemFixture {
     });
   }
 
+  /// Counts tracked write attempts to a fixture file.
+  ///
+  /// # Panics
+  ///
+  /// Panics if the fixture file is missing or cannot be canonicalized.
   pub fn write_count(&self, path: impl AsRef<Path>) -> usize {
     let path = fs::canonicalize(self.path(path)).unwrap();
     FILE_BEHAVIORS.with_borrow(|behaviors| {
@@ -134,6 +162,11 @@ impl SystemFixture {
     });
   }
 
+  /// Clears configured I/O behavior and the write count for a fixture file.
+  ///
+  /// # Panics
+  ///
+  /// Panics if the fixture file is missing or cannot be canonicalized.
   pub fn clear_io(&self, path: impl AsRef<Path>) {
     let path = fs::canonicalize(self.path(path)).unwrap();
     FILE_BEHAVIORS.with_borrow_mut(|behaviors| {
@@ -142,6 +175,11 @@ impl SystemFixture {
   }
 
   /// Creates a shared cpufreq policy and the logical CPUs that refer to it.
+  ///
+  /// # Panics
+  ///
+  /// Panics if the policy files, CPU directories, or `cpufreq` symlinks
+  /// cannot be created.
   pub fn policy(&self, id: u32, cpus: &[u32], driver: &str) -> PathBuf {
     let path = self.path(format!("/sys/devices/system/cpu/cpufreq/policy{id}"));
     for (name, value) in [

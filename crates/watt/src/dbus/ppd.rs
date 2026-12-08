@@ -29,9 +29,11 @@ use tokio::sync::RwLock;
 use super::{
   HasState,
   access_denied,
+  auth::Caller,
   authorize_caller,
   caller_from_message,
   connection::CALL_TIMEOUT,
+  interface_data,
   invalid_args,
   property_from_state,
 };
@@ -59,7 +61,7 @@ impl HasState for PowerProfilesInterface {
 }
 
 impl PowerProfilesInterface {
-  pub fn new(state: Arc<RwLock<DaemonState>>) -> Self {
+  pub const fn new(state: Arc<RwLock<DaemonState>>) -> Self {
     Self { state }
   }
 
@@ -87,12 +89,11 @@ impl PowerProfilesInterface {
   async fn set_active_profile(
     &self,
     connection: Arc<SyncConnection>,
-    message: Message,
+    caller: Caller,
     profile: String,
   ) -> Result<(), MethodErr> {
-    let caller = caller_from_message(&message)?;
     authorize_caller(
-      connection.clone(),
+      Arc::clone(&connection),
       caller,
       "dev.notashelf.watt.set-profile",
     )
@@ -108,7 +109,7 @@ impl PowerProfilesInterface {
       .await
       .set_active_profile(profile)
       .map_err(|error| MethodErr::failed(&error))?;
-    self.notify_holds_changed(&connection, &released);
+    notify_holds_changed(&connection, &released);
     log::info!(
       "D-Bus: active profile set to {profile}",
       profile = profile.as_str()
@@ -119,15 +120,14 @@ impl PowerProfilesInterface {
   async fn hold_profile(
     &self,
     connection: Arc<SyncConnection>,
-    message: Message,
+    caller: Caller,
     profile: String,
     reason: String,
     application_id: String,
   ) -> Result<u32, MethodErr> {
-    let caller = caller_from_message(&message)?;
     let sender = caller.sender.clone();
     authorize_caller(
-      connection.clone(),
+      Arc::clone(&connection),
       caller,
       "dev.notashelf.watt.hold-profile",
     )
@@ -144,7 +144,7 @@ impl PowerProfilesInterface {
       "org.freedesktop.DBus",
       "/org/freedesktop/DBus",
       CALL_TIMEOUT,
-      connection.clone(),
+      Arc::clone(&connection),
     );
     let owner = sender.clone();
     let is_connected = async move {
@@ -158,17 +158,16 @@ impl PowerProfilesInterface {
       .add_owner_hold(&sender, profile, reason, application_id, is_connected)
       .await?;
     log::info!("D-Bus profile hold added, cookie={cookie}");
-    self.notify_holds_changed(&connection, &[]);
+    notify_holds_changed(&connection, &[]);
     Ok(cookie)
   }
 
   async fn release_profile(
     &self,
     connection: Arc<SyncConnection>,
-    message: Message,
+    caller: Caller,
     cookie: u32,
   ) -> Result<(), MethodErr> {
-    let caller = caller_from_message(&message)?;
     let owner = caller.sender.clone();
     let released = self
       .state
@@ -178,7 +177,7 @@ impl PowerProfilesInterface {
     match released {
       Err(ReleaseHoldError::NotOwner) => {
         authorize_caller(
-          connection.clone(),
+          Arc::clone(&connection),
           caller,
           "dev.notashelf.watt.release-any-profile-hold",
         )
@@ -198,37 +197,31 @@ impl PowerProfilesInterface {
       }
     })?;
     log::info!("D-Bus profile hold released, cookie={cookie}");
-    self.notify_holds_changed(&connection, &[cookie]);
+    notify_holds_changed(&connection, &[cookie]);
     Ok(())
   }
+}
 
-  pub(crate) fn notify_holds_changed(
-    &self,
-    connection: &Arc<SyncConnection>,
-    released: &[u32],
-  ) {
-    self.emit_changed(connection, "ActiveProfile");
-    self.emit_changed(connection, "ActiveProfileHolds");
-    self.emit_changed(connection, "PerformanceInhibited");
-    for &cookie in released {
-      if let Err(error) =
-        send_signal(connection, PATH, INTERFACE, "ProfileReleased", (cookie,))
-      {
-        log::warn!("failed to emit ProfileReleased signal: {error}");
-      }
+pub(crate) fn notify_holds_changed(
+  connection: &Arc<SyncConnection>,
+  released: &[u32],
+) {
+  emit_changed(connection, "ActiveProfile");
+  emit_changed(connection, "ActiveProfileHolds");
+  emit_changed(connection, "PerformanceInhibited");
+  for &cookie in released {
+    if let Err(error) =
+      send_signal(connection, PATH, INTERFACE, "ProfileReleased", (cookie,))
+    {
+      log::warn!("failed to emit ProfileReleased signal: {error}");
     }
   }
+}
 
-  pub(crate) fn emit_changed(
-    &self,
-    connection: &Arc<SyncConnection>,
-    property: &str,
-  ) {
-    if let Err(error) =
-      properties_changed(connection, PATH, INTERFACE, property)
-    {
-      log::warn!("failed to emit {property} change signal: {error}");
-    }
+fn emit_changed(connection: &Arc<SyncConnection>, property: &str) {
+  if let Err(error) = properties_changed(connection, PATH, INTERFACE, property)
+  {
+    log::warn!("failed to emit {property} change signal: {error}");
   }
 }
 
@@ -240,22 +233,30 @@ pub(crate) fn register(
     builder
       .property::<String, _>("ActiveProfile")
       .get_async(|mut context, data: &mut PowerProfilesInterface| {
-        let state = data.state.clone();
+        let state = Arc::clone(&data.state);
         async move {
           let profile = state.read().await.active_profile();
           context.reply(Ok(profile.as_str().to_owned()))
         }
       })
       .set_async({
-        let connection = connection.clone();
+        let connection = Arc::clone(&connection);
         move |mut context, data: &mut PowerProfilesInterface, profile| {
           let data = data.clone();
-          let connection = connection.clone();
-          let request = context.message().unwrap();
-          let message = request.duplicate().unwrap();
+          let connection = Arc::clone(&connection);
+          #[expect(
+            clippy::expect_used,
+            reason = "Crossroads invokes a setter only for a property request"
+          )]
+          let request = context.message().expect("D-Bus property request");
+          let caller = caller_from_message(request);
           async move {
-            let result =
-              data.set_active_profile(connection, message, profile).await;
+            let result = match caller {
+              Ok(caller) => {
+                data.set_active_profile(connection, caller, profile).await
+              },
+              Err(error) => Err(error),
+            };
             context.reply_noemit(result);
             PhantomData::<Option<String>>
           }
@@ -294,42 +295,50 @@ pub(crate) fn register(
       ("profile", "reason", "application_id"),
       ("cookie",),
       {
-        let connection = connection.clone();
+        let connection = Arc::clone(&connection);
         move |mut context, crossroads, args: (String, String, String)| {
-          let data = crossroads
-            .data_mut::<PowerProfilesInterface>(context.path())
-            .unwrap()
-            .clone();
-          let connection = connection.clone();
-          let message = context.message().duplicate().unwrap();
+          let data = interface_data::<PowerProfilesInterface>(
+            crossroads,
+            context.path(),
+          );
+          let connection = Arc::clone(&connection);
+          let caller = caller_from_message(context.message());
           async move {
             let (profile, reason, application_id) = args;
-            let result = data
-              .hold_profile(
-                connection,
-                message,
-                profile,
-                reason,
-                application_id,
-              )
-              .await
-              .map(|cookie| (cookie,));
+            let result = match caller {
+              Ok(caller) => {
+                data
+                  .hold_profile(
+                    connection,
+                    caller,
+                    profile,
+                    reason,
+                    application_id,
+                  )
+                  .await
+                  .map(|cookie| (cookie,))
+              },
+              Err(error) => Err(error),
+            };
             context.reply(result)
           }
         }
       },
     );
     builder.method_with_cr_async("ReleaseProfile", ("cookie",), (), {
-      let connection = connection.clone();
+      let connection = connection;
       move |mut context, crossroads, (cookie,): (u32,)| {
-        let data = crossroads
-          .data_mut::<PowerProfilesInterface>(context.path())
-          .unwrap()
-          .clone();
-        let connection = connection.clone();
-        let message = context.message().duplicate().unwrap();
+        let data =
+          interface_data::<PowerProfilesInterface>(crossroads, context.path());
+        let connection = Arc::clone(&connection);
+        let caller = caller_from_message(context.message());
         async move {
-          let result = data.release_profile(connection, message, cookie).await;
+          let result = match caller {
+            Ok(caller) => {
+              data.release_profile(connection, caller, cookie).await
+            },
+            Err(error) => Err(error),
+          };
           context.reply(result)
         }
       }

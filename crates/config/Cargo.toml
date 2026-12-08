@@ -6,6 +6,9 @@ edition.workspace      = true
 rust-version.workspace = true
 license.workspace      = true
 repository.workspace   = true
+readme.workspace       = true
+keywords.workspace     = true
+categories.workspace   = true
 
 [features]
 default = [  ]
@@ -22,7 +25,7 @@ watt-platform.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-watt-platform      = { workspace = true, features = [ "test-support" ] }
+watt-platform      = { workspace = true, features = [ "fixtures" ] }
 
 [lints]
 workspace = true

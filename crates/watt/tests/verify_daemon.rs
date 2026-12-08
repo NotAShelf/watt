@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 mod support;
 
 use dbus::{
@@ -17,7 +19,7 @@ fn verifier(connection: &Connection) {
       "VerifyConfiguration",
       ("contents", "hardware"),
       ("diagnostics",),
-      |_, _, (_contents, hardware): (String, bool)| {
+      |_, (), (_contents, hardware): (String, bool)| {
         Ok((vec![(
           if hardware { "error" } else { "warning" }.to_owned(),
           "battery".to_owned(),

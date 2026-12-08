@@ -84,6 +84,7 @@ struct Verbosity {
 }
 
 impl Verbosity {
+  #[expect(clippy::unreachable, reason = "pound rejects mixed verbosity flags")]
   fn log_level_filter(&self) -> log::LevelFilter {
     match (self.verbose, self.quiet) {
       (0, 0) => log::LevelFilter::Info,
@@ -188,6 +189,14 @@ enum ProfileCommand {
   Set { profile: String },
 }
 
+/// Runs the requested CLI command, or starts the daemon if none was given.
+///
+/// # Errors
+///
+/// Returns an error for incompatible options or if configuration loading or
+/// verification, D-Bus communication, or writing command output fails. Daemon
+/// startup and runtime errors, including failure to acquire the lock, are
+/// also returned.
 pub fn main() -> misstep::Result<()> {
   caress::handle(Cli::SPEC);
   let cli = Cli::parse();
@@ -239,7 +248,7 @@ fn verify_configuration(
   config: &config::DaemonConfig,
   mode: VerificationMode,
 ) -> misstep::Result<()> {
-  if let VerificationMode::Hardware = mode {
+  if mode == VerificationMode::Hardware {
     report_verification(config.verify_hardware()?)?;
   }
   print_output("Configuration valid.")

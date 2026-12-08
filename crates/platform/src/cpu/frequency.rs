@@ -14,6 +14,8 @@ use super::Cpu;
 use crate::fs;
 
 const KHZ_PER_MHZ: f64 = 1000.0;
+// 2^64, the first kHz value that cannot fit in a u64.
+const KHZ_LIMIT: f64 = 4_294_967_296.0 * 4_294_967_296.0;
 
 /// A positive CPU frequency stored exactly in kHz.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -21,6 +23,10 @@ pub struct Frequency(u64);
 
 impl Frequency {
   /// Constructs a frequency from a positive kHz value.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if `khz` is zero.
   pub fn from_khz(khz: u64) -> misstep::Result<Self> {
     if khz == 0 {
       bail!("frequency must be greater than zero");
@@ -30,23 +36,41 @@ impl Frequency {
   }
 
   /// Constructs a frequency from MHz, rounded to the nearest kHz.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the rounded kHz value is not finite or does not fit
+  /// in a positive `u64`.
   pub fn from_mhz(mhz: f64) -> misstep::Result<Self> {
     let khz = (mhz * KHZ_PER_MHZ).round();
-    if !khz.is_finite() || khz < 1.0 || khz >= u64::MAX as f64 {
+    if !khz.is_finite() || khz < 1.0 || khz >= KHZ_LIMIT {
       bail!("invalid frequency: {mhz} MHz");
     }
 
-    Ok(Self(khz as u64))
+    #[expect(
+      clippy::cast_possible_truncation,
+      clippy::cast_sign_loss,
+      reason = "kHz was rounded and checked to fit in u64"
+    )]
+    let khz = khz as u64;
+    Ok(Self(khz))
   }
 
   /// Returns the exact frequency in kHz.
+  #[must_use]
   pub const fn as_khz(self) -> u64 {
     self.0
   }
 
   /// Returns the frequency represented in MHz.
+  #[must_use]
   pub fn as_mhz(self) -> f64 {
-    self.0 as f64 / KHZ_PER_MHZ
+    #[expect(
+      clippy::cast_precision_loss,
+      reason = "fractional MHz is a floating-point view of exact u64 kHz"
+    )]
+    let khz = self.0 as f64;
+    khz / KHZ_PER_MHZ
   }
 }
 
@@ -145,7 +169,8 @@ impl Cpu {
     Ok(())
   }
 
-  pub fn frequency_available(&self) -> bool {
+  #[must_use]
+  pub const fn frequency_available(&self) -> bool {
     self.frequency_control
       && self.frequency_minimum.is_some()
       && self.frequency_maximum.is_some()
@@ -270,7 +295,8 @@ mod tests {
 
   #[test]
   fn frequency_rejects_invalid_mhz() {
-    for mhz in [-1.0, 0.0, f64::INFINITY, u64::MAX as f64] {
+    let overflow_mhz = 64.0_f64.exp2() / KHZ_PER_MHZ;
+    for mhz in [-1.0, 0.0, f64::INFINITY, overflow_mhz] {
       assert!(Frequency::from_mhz(mhz).is_err(), "{mhz} must be rejected");
     }
   }

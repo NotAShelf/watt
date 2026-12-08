@@ -73,7 +73,7 @@ fn charge_thresholds_defer_dynamic_selectors_and_values() {
     "80",
   );
   let inventory = PowerSupplyInventory::scan().unwrap();
-  assert!(inventory.failures.is_empty());
+  assert_eq!(inventory.failures, Vec::<String>::new());
   let config: DaemonConfig = toml::from_str(
     r#"
 [[rule]]
@@ -190,13 +190,13 @@ fn platform_verification_distinguishes_unavailable_unknown_and_unsupported() {
     assert_warning(expected);
   }
   fixture.write(choices, "balanced performance");
-  assert!(config.verify_platform_hardware().is_empty());
+  assert_eq!(config.verify_platform_hardware(), []);
   for path in [control, choices] {
     fixture.fail_read(path, ErrorKind::PermissionDenied);
     assert_warning("unknown");
     fixture.clear_io(path);
   }
-  assert!(config.verify_platform_hardware().is_empty());
+  assert_eq!(config.verify_platform_hardware(), []);
   assert_eq!(
     fs::read_to_string(fixture.path(control)).unwrap(),
     "balanced"
@@ -367,7 +367,7 @@ cpu.governor = "missing"
   )
   .unwrap();
   let inventory = CpuInventory::scan().unwrap();
-  assert!(inventory.failures.is_empty());
+  assert_eq!(inventory.failures, Vec::<String>::new());
   let diagnostics = config.verify_cpu_hardware(&inventory.devices);
   let fields: Vec<_> = diagnostics
     .iter()
@@ -406,7 +406,7 @@ cpu.frequency-mhz-maximum = 3000
   )
   .unwrap();
   let inventory = CpuInventory::scan().unwrap();
-  assert!(config.verify_cpu_hardware(&inventory.devices).is_empty());
+  assert_eq!(config.verify_cpu_hardware(&inventory.devices), []);
   fixture.write(policy.join("scaling_driver"), "acpi-cpufreq");
   let inventory = CpuInventory::scan().unwrap();
   let diagnostics = config.verify_cpu_hardware(&inventory.devices);
@@ -423,7 +423,7 @@ cpu.frequency-mhz-maximum = 3000
 fn audio_verification_checks_each_requested_control() {
   let fixture = SystemFixture::new();
   let config: DaemonConfig = toml::from_str(
-    r#"[[rule]]
+    r"[[rule]]
 name='audio'
 priority=1
 audio.timeout-seconds=10
@@ -432,7 +432,7 @@ audio.reset-controller=true
 name='disabled'
 priority=2
 if=false
-audio.timeout-seconds=10"#,
+audio.timeout-seconds=10",
   )
   .unwrap();
 
@@ -450,7 +450,7 @@ audio.timeout-seconds=10"#,
     "/sys/module/snd_hda_intel/parameters/power_save_controller",
     "N",
   );
-  assert!(config.verify_audio_hardware().is_empty());
+  assert_eq!(config.verify_audio_hardware(), []);
 }
 
 #[test]
@@ -480,7 +480,7 @@ name = "cross-valid"
 priority = 5
 cpu.energy-performance-preference = { first-available-governor = ["missing", "performance"] }
 "#).unwrap();
-  assert!(config.verify_static().is_empty());
+  assert_eq!(config.verify_static(), []);
   let inventory = CpuInventory::scan().unwrap();
   let diagnostics = config.verify_cpu_hardware(&inventory.devices);
   let fields: Vec<_> = diagnostics
@@ -534,7 +534,8 @@ fn missing_required_inventory_roots_fail_discovery() {
   assert!(DiskInventory::scan().is_err());
   assert!(UsbInventory::scan().is_err());
   assert!(GpuInventory::scan().is_err());
-  assert!(UncoreInventory::scan().unwrap().devices.is_empty());
+  let devices = UncoreInventory::scan().unwrap().devices;
+  assert!(devices.is_empty(), "unexpected uncore devices: {devices:?}");
 }
 
 #[test]
@@ -542,7 +543,7 @@ fn selectors_skip_disabled_and_dynamic_rules() {
   let _fixture = hardware_fixture();
   for (device, _, verify) in DEVICE_VERIFIERS {
     let config: DaemonConfig = toml::from_str(&format!(
-      r#"
+      r"
 [[rule]]
 name='enabled'
 priority=1
@@ -560,7 +561,7 @@ priority=3
 name='partly-dynamic'
 priority=4
 {device}.for=['absent', '$power-profile-preference']
-"#
+"
     ))
     .unwrap();
     let diagnostics = verify(&config).unwrap();
@@ -668,7 +669,7 @@ fn scheduler_warnings_distinguish_failure_modes() {
   assert!(message().contains("unknown"));
   fixture.clear_io(path);
   fixture.write(path, "none [bfq]");
-  assert!(config.verify_disk_hardware().unwrap().is_empty());
+  assert_eq!(config.verify_disk_hardware().unwrap(), []);
   assert_eq!(
     fs::read_to_string(fixture.path(path)).unwrap(),
     "none [bfq]"
@@ -698,12 +699,7 @@ fn disk_requested_controls_respect_selection_and_optional_reads() {
       format!("if=false\n{selector}disk.scheduler='none'"),
       format!("{selector}disk.readahead-kib=256"),
     ] {
-      assert!(
-        rule_config(&fields)
-          .verify_disk_hardware()
-          .unwrap()
-          .is_empty()
-      );
+      assert_eq!(rule_config(&fields).verify_disk_hardware().unwrap(), []);
     }
     fixture.clear_io("/sys/block/sda/queue/scheduler");
     fs::remove_file(fixture.path("/sys/block/sda/queue/scheduler")).unwrap();
@@ -713,11 +709,11 @@ fn disk_requested_controls_respect_selection_and_optional_reads() {
     "'sda', {if='?discharging', then='sda', else='other'}",
     "",
   ] {
-    assert!(
+    assert_eq!(
       rule_config(&format!("disk.for=[{selector}]\ndisk.scheduler='none'"))
         .verify_disk_hardware()
-        .unwrap()
-        .is_empty()
+        .unwrap(),
+      []
     );
   }
 }
@@ -742,12 +738,7 @@ fn gpu_requested_controls_respect_selection_and_optional_reads() {
       format!("if=false\n{selector}gpu.panel-power-savings=1"),
       format!("{selector}gpu.radeon-powersave='auto'"),
     ] {
-      assert!(
-        rule_config(&fields)
-          .verify_gpu_hardware()
-          .unwrap()
-          .is_empty()
-      );
+      assert_eq!(rule_config(&fields).verify_gpu_hardware().unwrap(), []);
     }
     fixture.clear_io(panel);
     fs::remove_file(fixture.path(panel)).unwrap();
@@ -757,11 +748,11 @@ fn gpu_requested_controls_respect_selection_and_optional_reads() {
     "'card0', {if='?discharging', then='card0', else='other'}",
     "",
   ] {
-    assert!(
+    assert_eq!(
       rule_config(&format!("gpu.for=[{selector}]\ngpu.panel-power-savings=1"))
         .verify_gpu_hardware()
-        .unwrap()
-        .is_empty()
+        .unwrap(),
+      []
     );
   }
 }
@@ -776,16 +767,11 @@ fn uncore_verification_checks_selected_controls_without_writes() {
     "uncore.frequency-khz-maximum=2000",
     "uncore.for=['package_00_die_00']\nuncore.frequency-khz-maximum=2000",
     "if=false\nuncore.for=['missing']\nuncore.frequency-khz-maximum=2000",
-    r#"uncore.for = [{ if = '?discharging', then = 'missing', else = 'other' }]
-uncore.frequency-khz-maximum = 2000"#,
+    r"uncore.for = [{ if = '?discharging', then = 'missing', else = 'other' }]
+uncore.frequency-khz-maximum = 2000",
     "uncore.for=[]\nuncore.frequency-khz-maximum=2000",
   ] {
-    assert!(
-      rule_config(fields)
-        .verify_uncore_hardware()
-        .unwrap()
-        .is_empty()
-    );
+    assert_eq!(rule_config(fields).verify_uncore_hardware().unwrap(), []);
   }
   let config = rule_config("uncore.frequency-khz-maximum=2000");
   fs::remove_file(fixture.path(&maximum)).unwrap();
@@ -794,7 +780,7 @@ uncore.frequency-khz-maximum = 2000"#,
   fixture.fail_read(&maximum, ErrorKind::PermissionDenied);
   assert!(config.verify_uncore_hardware().is_err());
   fixture.clear_io(&maximum);
-  assert!(config.verify_uncore_hardware().unwrap().is_empty());
+  assert_eq!(config.verify_uncore_hardware().unwrap(), []);
   assert_eq!(fixture.write_count(format!("{root}/min_freq_khz")), 0);
   assert_eq!(fixture.write_count(&maximum), 0);
 }
@@ -807,11 +793,11 @@ fn checks_requested_usb_gpu_and_uncore_controls() {
   fixture.write("/sys/class/drm/card0/device/power_method", "profile");
   uncore(&fixture, "package_00_die_00");
 
-  assert!(
+  assert_eq!(
     rule_config("usb.autosuspend=true")
       .verify_usb_hardware()
-      .unwrap()
-      .is_empty()
+      .unwrap(),
+    []
   );
   let diagnostics = rule_config("usb.autosuspend-delay-seconds=1")
     .verify_usb_hardware()
@@ -829,11 +815,11 @@ fn checks_requested_usb_gpu_and_uncore_controls() {
     .unwrap();
   assert_eq!(unsupported.len(), 1);
   assert!(unsupported[0].message.contains("unsupported"));
-  assert!(
+  assert_eq!(
     rule_config("gpu.radeon-powersave='dynpm'")
       .verify_gpu_hardware()
-      .unwrap()
-      .is_empty()
+      .unwrap(),
+    []
   );
 
   let diagnostics =
@@ -863,10 +849,10 @@ fn configured_global_controls_report_missing_or_unreadable_without_writes() {
     fixture.fail_read(path, ErrorKind::PermissionDenied);
   }
   let config = rule_config(
-    r#"vm.dirty-ratio=20
+    r"vm.dirty-ratio=20
 vm.dirty-background-ratio=10
 audio.timeout-seconds=1
-cpu.pstate-min-performance-percent=20"#,
+cpu.pstate-min-performance-percent=20",
   );
   let vm_diagnostics = config.verify_vm_hardware();
   assert_eq!(vm_diagnostics.len(), 2);
@@ -890,7 +876,7 @@ cpu.pstate-min-performance-percent=20"#,
 fn dynamic_selectors_defer_local_checks_only() {
   let _fixture = SystemFixture::new();
   let config = rule_config(
-    r#"cpu.for=[{if='?discharging',then=0,else=1}]
+    r"cpu.for=[{if='?discharging',then=0,else=1}]
 cpu.governor='missing'
 cpu.pstate-min-performance-percent=20
 cpu.pstate-max-performance-percent=80
@@ -901,7 +887,7 @@ disk.scheduler='missing'
 disk.alpm='min_power'
 power.for=['missing','$power-profile-preference']
 power.charge-threshold-end=80
-power.platform-profile='balanced'"#,
+power.platform-profile='balanced'",
   );
   let cpu = config.verify_cpu_hardware(&[]);
   let fields: Vec<_> = cpu
@@ -917,15 +903,15 @@ power.platform-profile='balanced'"#,
   let disk = config.verify_disk_hardware().unwrap();
   assert_eq!(disk.len(), 1);
   assert_eq!(disk[0].field, "disk.alpm");
-  assert!(config.verify_power_hardware(&[]).is_empty());
+  assert_eq!(config.verify_power_hardware(&[]), []);
   let platform = config.verify_platform_hardware();
   assert_eq!(platform.len(), 1);
   assert_eq!(platform[0].field, "power.platform-profile");
   let mut disabled = config;
   disabled.rules[0].condition = Expression::Boolean(false);
-  assert!(disabled.verify_cpu_hardware(&[]).is_empty());
-  assert!(disabled.verify_disk_hardware().unwrap().is_empty());
-  assert!(disabled.verify_platform_hardware().is_empty());
+  assert_eq!(disabled.verify_cpu_hardware(&[]), []);
+  assert_eq!(disabled.verify_disk_hardware().unwrap(), []);
+  assert_eq!(disabled.verify_platform_hardware(), []);
 }
 
 #[test]
@@ -937,7 +923,7 @@ fn statically_unset_actions_skip_hardware_checks() {
   fixture.policy(0, &[0, 1], "acpi-cpufreq");
   fixture.cpu_telemetry(&[0, 1]);
   let config = rule_config(
-    r#"cpu.for=[0]
+    r"cpu.for=[0]
 cpu.turbo={if=false,then=true}
 cpu.pstate-min-performance-percent={if=false,then=20}
 cpu.pstate-max-performance-percent={if=false,then=80}
@@ -972,16 +958,16 @@ audio.timeout-seconds={if=false,then=1}
 audio.reset-controller={if=false,then=true}
 
 power.platform-profile={if=false,then='balanced'}
-power.charge-threshold-end={if=false,then=80}"#,
+power.charge-threshold-end={if=false,then=80}",
   );
-  assert!(config.verify_cpu_hardware(&Cpu::all().unwrap()).is_empty());
+  assert_eq!(config.verify_cpu_hardware(&Cpu::all().unwrap()), []);
   for (_, _, verify) in DEVICE_VERIFIERS {
-    assert!(verify(&config).unwrap().is_empty());
+    assert_eq!(verify(&config).unwrap(), []);
   }
-  assert!(config.verify_vm_hardware().is_empty());
-  assert!(config.verify_audio_hardware().is_empty());
-  assert!(config.verify_platform_hardware().is_empty());
-  assert!(config.verify_power_hardware(&[]).is_empty());
+  assert_eq!(config.verify_vm_hardware(), []);
+  assert_eq!(config.verify_audio_hardware(), []);
+  assert_eq!(config.verify_platform_hardware(), []);
+  assert_eq!(config.verify_power_hardware(&[]), []);
 }
 
 #[test]
@@ -989,10 +975,10 @@ fn dynamic_actions_still_check_control_availability() {
   let fixture = SystemFixture::new();
   fixture.write("/sys/bus/usb/devices/1-1/idVendor", "1234");
   let config = rule_config(
-    r#"usb.autosuspend='?discharging'
+    r"usb.autosuspend='?discharging'
 vm.dirty-ratio='%cpu-core-count'
 audio.timeout-seconds='%cpu-core-count'
-cpu.pstate-min-performance-percent='%cpu-core-count'"#,
+cpu.pstate-min-performance-percent='%cpu-core-count'",
   );
   for (diagnostics, field) in [
     (config.verify_usb_hardware().unwrap(), "usb.autosuspend"),

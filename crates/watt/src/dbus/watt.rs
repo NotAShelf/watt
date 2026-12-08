@@ -35,6 +35,7 @@ use super::{
   authorize_caller,
   caller_from_message,
   failed,
+  interface_data,
   invalid_args,
   limits,
   ppd::{
@@ -117,7 +118,7 @@ pub struct ReloadRequest {
 }
 
 impl WattInterface {
-  pub fn new(
+  pub const fn new(
     state: Arc<RwLock<DaemonState>>,
     reload: mpsc::Sender<ReloadRequest>,
   ) -> Self {
@@ -198,7 +199,10 @@ fn status_map(state: &DaemonState) -> Result<PropMap, MethodErr> {
     }
   }
   if let Some(delay) = state.polling_delay() {
-    status.insert("polling-delay-ms".into(), boxed(delay.as_millis() as u64));
+    let millis = u64::try_from(delay.as_millis()).map_err(|_| {
+      limits("polling delay exceeds the D-Bus millisecond range")
+    })?;
+    status.insert("polling-delay-ms".into(), boxed(millis));
   }
   if let Some(error) = state.latest_error() {
     status.insert("latest-error".into(), boxed(error.to_owned()));
@@ -251,23 +255,23 @@ fn cpu_capabilities(state: &DaemonState) -> Result<Vec<PropMap>, MethodErr> {
   )
 }
 
-fn boost_capabilities(state: &DaemonState) -> Result<PropMap, MethodErr> {
+fn boost_capabilities(state: &DaemonState) -> PropMap {
   let Some(boost) = state.boost_capabilities() else {
-    return Ok(PropMap::new());
+    return PropMap::new();
   };
   let paths: Vec<_> = boost
     .paths
     .iter()
     .map(|path| path.display().to_string())
     .collect();
-  Ok(prop_map([
+  prop_map([
     (
       "scope",
       boxed(if boost.global { "global" } else { "policy" }.to_owned()),
     ),
     ("control-paths", boxed(paths)),
     ("inverted", boxed(boost.inverted)),
-  ]))
+  ])
 }
 
 fn applied_setting_details(
@@ -329,7 +333,7 @@ fn device_capabilities(state: &DaemonState) -> Result<Vec<PropMap>, MethodErr> {
   )
 }
 
-fn polling_diagnostics(state: &DaemonState) -> Result<PropMap, MethodErr> {
+fn polling_diagnostics(state: &DaemonState) -> PropMap {
   let diagnostics = state.polling_diagnostics().clone();
   let metrics: Vec<PropMap> = diagnostics
     .duration_metrics
@@ -349,7 +353,7 @@ fn polling_diagnostics(state: &DaemonState) -> Result<PropMap, MethodErr> {
       values
     })
     .collect();
-  Ok(prop_map([
+  prop_map([
     (
       "base-interval-seconds",
       boxed(diagnostics.base_interval_seconds),
@@ -417,7 +421,7 @@ fn polling_diagnostics(state: &DaemonState) -> Result<PropMap, MethodErr> {
       "duration-metrics-omitted",
       boxed(diagnostics.duration_metrics_omitted as u64),
     ),
-  ]))
+  ])
 }
 
 pub(crate) fn register(
@@ -426,10 +430,10 @@ pub(crate) fn register(
 ) -> IfaceToken<WattInterface> {
   crossroads.register(INTERFACE, move |builder| {
     builder.method_with_cr_async("Reload", (), (), {
-      let connection = connection.clone();
+      let connection = connection;
       move |mut context, crossroads, (): ()| {
-        let data = data(crossroads, context.path());
-        let connection = connection.clone();
+        let data = interface_data::<WattInterface>(crossroads, context.path());
+        let connection = Arc::clone(&connection);
         let caller = caller_from_message(context.message());
         async move {
           let result = match caller {
@@ -445,7 +449,7 @@ pub(crate) fn register(
       ("contents", "hardware"),
       ("diagnostics",),
       move |mut context, crossroads, (contents, hardware): (String, bool)| {
-        let data = data(crossroads, context.path());
+        let data = interface_data::<WattInterface>(crossroads, context.path());
         async move {
           context.reply(
             data
@@ -459,9 +463,16 @@ pub(crate) fn register(
 
     property_const(builder, "Version", env!("CARGO_PKG_VERSION").to_owned());
     property_const(builder, "InterfaceVersion", 1_u32);
-    property_from_state(builder, "RuleCount", |s| s.rule_count() as u32);
-    property_from_state(builder, "CpuCount", |s| s.cpu_count() as u32);
-    property_from_state(builder, "ErrorCount", |s| s.error_count() as u32);
+    #[expect(
+      clippy::cast_possible_truncation,
+      reason = "preserve the u32 count projections in D-Bus interface version \
+                1"
+    )]
+    {
+      property_from_state(builder, "RuleCount", |s| s.rule_count() as u32);
+      property_from_state(builder, "CpuCount", |s| s.cpu_count() as u32);
+      property_from_state(builder, "ErrorCount", |s| s.error_count() as u32);
+    }
     property_from_state(builder, "PerformanceDegraded", |s| {
       s.performance_degraded().unwrap_or_default().to_owned()
     });
@@ -492,7 +503,9 @@ pub(crate) fn register(
       Ok(state.rule_metadata().to_vec())
     });
     state_method(builder, "GetCpuCapabilities", "cpus", cpu_capabilities);
-    state_method(builder, "GetBoostCapabilities", "boost", boost_capabilities);
+    state_method(builder, "GetBoostCapabilities", "boost", |state| {
+      Ok(boost_capabilities(state))
+    });
     state_method(builder, "GetRecentErrors", "errors", |state| {
       Ok(state.recent_errors())
     });
@@ -513,12 +526,9 @@ pub(crate) fn register(
       "devices",
       device_capabilities,
     );
-    state_method(
-      builder,
-      "GetPollingDiagnostics",
-      "diagnostics",
-      polling_diagnostics,
-    );
+    state_method(builder, "GetPollingDiagnostics", "diagnostics", |state| {
+      Ok(polling_diagnostics(state))
+    });
     state_method(builder, "GetConfig", "config", |state| {
       if state.config().len() > MAX_CONFIG_BYTES {
         return Err(limits("active configuration exceeds 1 MiB"));
@@ -536,13 +546,6 @@ pub(crate) fn register(
   })
 }
 
-fn data(
-  crossroads: &mut Crossroads,
-  path: &dbus::Path<'static>,
-) -> WattInterface {
-  crossroads.data_mut::<WattInterface>(path).unwrap().clone()
-}
-
 fn state_method<T, N>(
   builder: &mut IfaceBuilder<WattInterface>,
   name: N,
@@ -557,7 +560,7 @@ fn state_method<T, N>(
     (),
     (output,),
     move |mut context, cr, (): ()| {
-      let state = data(cr, context.path()).state;
+      let state = interface_data::<WattInterface>(cr, context.path()).state;
       async move {
         let value = call(&*state.read().await).map(|value| (value,));
         context.reply(value)

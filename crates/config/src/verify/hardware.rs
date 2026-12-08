@@ -55,7 +55,12 @@ use crate::CpusDelta;
 
 impl DaemonConfig {
   /// Checks device selectors, control availability, and constant action values
-  /// against this host. Returns an error if hardware discovery is incomplete.
+  /// against this host.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if hardware discovery fails or is incomplete, or if
+  /// no CPUs are discovered.
   pub fn verify_hardware(&self) -> misstep::Result<Vec<Diagnostic>> {
     let inventory =
       CpuInventory::scan().context("CPU hardware discovery failed")?;
@@ -115,7 +120,9 @@ impl DaemonConfig {
   fn verify_platform_hardware(&self) -> Vec<Diagnostic> {
     let mut rules = self
       .enabled_rules()
-      .filter(|rule| active_action(&rule.power.platform_profile).is_some())
+      .filter(|rule| {
+        active_action(rule.power.platform_profile.as_ref()).is_some()
+      })
       .peekable();
     if rules.peek().is_none() {
       return Vec::new();
@@ -232,9 +239,10 @@ impl DaemonConfig {
       |rule| rule.uncore.for_.as_ref(),
       |device| &device.name,
       |rule, devices, diagnostics| {
+        let uncore = &rule.uncore;
         if devices.is_some_and(<[Uncore]>::is_empty)
-          && (active_action(&rule.uncore.frequency_khz_minimum).is_some()
-            || active_action(&rule.uncore.frequency_khz_maximum).is_some())
+          && (active_action(uncore.frequency_khz_minimum.as_ref()).is_some()
+            || active_action(uncore.frequency_khz_maximum.as_ref()).is_some())
         {
           diagnostics.push(Diagnostic::warning(
             rule,
@@ -262,7 +270,7 @@ impl DaemonConfig {
           &rule.audio.reset_controller,
         ),
       ] {
-        if active_action(expression).is_some() {
+        if active_action(expression.as_ref()).is_some() {
           verify_audio_control(rule, field, parameter, &mut diagnostics);
         }
       }
@@ -292,7 +300,7 @@ impl DaemonConfig {
           field,
           "VM",
           format!("/proc/sys/vm/{control}"),
-          expression,
+          expression.as_ref(),
           &mut diagnostics,
         );
       }
@@ -331,7 +339,7 @@ impl DaemonConfig {
             "/sys/devices/system/cpu/cpu{number}/power/\
              pm_qos_resume_latency_us"
           ),
-          &rule.cpu.pm_qos_resume_latency_us,
+          rule.cpu.pm_qos_resume_latency_us.as_ref(),
           &mut diagnostics,
         );
       }
@@ -372,8 +380,8 @@ fn verify_audio_control(
 }
 
 fn verify_hugepage_controls(rule: &Rule, diagnostics: &mut Vec<Diagnostic>) {
-  if active_action(&rule.vm.transparent_hugepages).is_none()
-    && active_action(&rule.vm.transparent_hugepage_defrag).is_none()
+  if active_action(rule.vm.transparent_hugepages.as_ref()).is_none()
+    && active_action(rule.vm.transparent_hugepage_defrag.as_ref()).is_none()
   {
     return;
   }
@@ -399,7 +407,7 @@ fn verify_hugepage_controls(rule: &Rule, diagnostics: &mut Vec<Diagnostic>) {
       field,
       "VM",
       format!("{root}/{control}"),
-      expression,
+      expression.as_ref(),
       diagnostics,
     );
   }
@@ -427,11 +435,11 @@ fn verify_cpu_global_controls(
       field,
       "Intel P-State",
       format!("/sys/devices/system/cpu/intel_pstate/{control}"),
-      expression,
+      expression.as_ref(),
       diagnostics,
     );
   }
-  if active_action(&rule.cpu.turbo).is_some() {
+  if active_action(rule.cpu.turbo.as_ref()).is_some() {
     let message = match Cpu::turbo(cpus.iter()) {
       Ok(Some(_)) => None,
       Ok(None) => Some("CPU turbo control is unavailable".into()),
@@ -441,7 +449,7 @@ fn verify_cpu_global_controls(
       diagnostics.push(Diagnostic::warning(rule, "cpu.turbo", message));
     }
   }
-  if active_action(&rule.cpu.dma_latency_us).is_some() {
+  if active_action(rule.cpu.dma_latency_us.as_ref()).is_some() {
     let message = match stdfs::metadata(fs::path("/dev/cpu_dma_latency")) {
       Ok(_) => None,
       Err(error) if error.kind() == ErrorKind::NotFound => {
@@ -507,8 +515,8 @@ fn selected_devices<'a, D>(
   )
 }
 
-fn active_action(expression: &Option<Expression>) -> Option<&Expression> {
-  expression.as_ref().filter(|expression| {
+fn active_action(expression: Option<&Expression>) -> Option<&Expression> {
+  expression.filter(|expression| {
     !matches!(
       constants::analyze(expression),
       Ok(constants::Constant::Unset)
@@ -521,7 +529,7 @@ fn verify_control(
   field: &str,
   name: &str,
   path: impl AsRef<Path>,
-  expression: &Option<Expression>,
+  expression: Option<&Expression>,
   diagnostics: &mut Vec<Diagnostic>,
 ) {
   if active_action(expression).is_none() {
@@ -560,17 +568,17 @@ fn verify_disk_controls(
     "disk.readahead-kib",
     &disk.name,
     disk.path.join("queue/read_ahead_kb"),
-    &rule.disk.readahead_kib,
+    rule.disk.readahead_kib.as_ref(),
     diagnostics,
   );
-  if let Some(expression) = active_action(&rule.disk.scheduler) {
+  if let Some(expression) = active_action(rule.disk.scheduler.as_ref()) {
     verify_scheduler(rule, disk, expression, diagnostics);
   }
   for (field, expression) in [
     ("disk.apm", &rule.disk.apm),
     ("disk.spindown", &rule.disk.spindown),
   ] {
-    if active_action(expression).is_none() {
+    if active_action(expression.as_ref()).is_none() {
       continue;
     }
     let message = if fs::exists(format!("/dev/{}", disk.name)) {
@@ -636,7 +644,7 @@ fn verify_usb_controls(
       field,
       &device.name,
       device.path.join(control),
-      expression,
+      expression.as_ref(),
       diagnostics,
     );
   }
@@ -648,7 +656,8 @@ fn verify_gpu_controls(
   diagnostics: &mut Vec<Diagnostic>,
 ) {
   let panels = gpu.panel_power_savings_paths();
-  if panels.is_empty() && active_action(&rule.gpu.panel_power_savings).is_some()
+  if panels.is_empty()
+    && active_action(rule.gpu.panel_power_savings.as_ref()).is_some()
   {
     diagnostics.push(Diagnostic::warning(
       rule,
@@ -665,11 +674,12 @@ fn verify_gpu_controls(
       "gpu.panel-power-savings",
       &gpu.name,
       path,
-      &rule.gpu.panel_power_savings,
+      rule.gpu.panel_power_savings.as_ref(),
       diagnostics,
     );
   }
-  let Some(expression) = active_action(&rule.gpu.radeon_powersave) else {
+  let Some(expression) = active_action(rule.gpu.radeon_powersave.as_ref())
+  else {
     return;
   };
   let Some(root) = gpu.radeon_control_root() else {
@@ -686,7 +696,7 @@ fn verify_gpu_controls(
       "gpu.radeon-powersave",
       &gpu.name,
       root.join(control),
-      &rule.gpu.radeon_powersave,
+      rule.gpu.radeon_powersave.as_ref(),
       diagnostics,
     );
   };
@@ -697,10 +707,10 @@ fn verify_gpu_controls(
   };
   match value {
     "default" | "auto" | "low" | "mid" | "high" => {
-      verify("power_profile", diagnostics)
+      verify("power_profile", diagnostics);
     },
     "dpm-battery" | "dpm-balanced" | "dpm-performance" => {
-      verify("power_dpm_state", diagnostics)
+      verify("power_dpm_state", diagnostics);
     },
     "dynpm" => {},
     _ => {
@@ -708,7 +718,7 @@ fn verify_gpu_controls(
         rule,
         "gpu.radeon-powersave",
         format!("Radeon power mode {value:?} is unsupported"),
-      ))
+      ));
     },
   }
 }
@@ -735,7 +745,7 @@ fn verify_uncore_controls(
       field,
       &device.name,
       device.path.join(control),
-      expression,
+      expression.as_ref(),
       diagnostics,
     );
     if let Ok(Some(value)) = constant_unsigned_integer(expression.as_ref())
@@ -754,7 +764,7 @@ fn verify_uncore_controls(
 }
 
 fn verify_alpm(rule: &Rule, diagnostics: &mut Vec<Diagnostic>) {
-  if active_action(&rule.disk.alpm).is_none() {
+  if active_action(rule.disk.alpm.as_ref()).is_none() {
     return;
   }
   match alpm_paths() {
@@ -763,7 +773,7 @@ fn verify_alpm(rule: &Rule, diagnostics: &mut Vec<Diagnostic>) {
         rule,
         "disk.alpm",
         "SATA link-power controls are unavailable",
-      ))
+      ));
     },
     Ok(paths) => {
       for path in paths {
@@ -772,7 +782,7 @@ fn verify_alpm(rule: &Rule, diagnostics: &mut Vec<Diagnostic>) {
           "disk.alpm",
           "SATA host",
           path,
-          &rule.disk.alpm,
+          rule.disk.alpm.as_ref(),
           diagnostics,
         );
       }
@@ -782,7 +792,7 @@ fn verify_alpm(rule: &Rule, diagnostics: &mut Vec<Diagnostic>) {
         rule,
         "disk.alpm",
         format!("SATA link-power controls are unknown: {error}"),
-      ))
+      ));
     },
   }
 }
@@ -912,7 +922,7 @@ fn verify_policy_selection(
       &rule.cpu.frequency_mhz_maximum,
     ]
     .iter()
-    .any(|setting| active_action(setting).is_some())
+    .any(|setting| active_action(setting.as_ref()).is_some())
   {
     return;
   }
@@ -986,6 +996,10 @@ fn cpu_value_warning(cpu: &Cpu, field: &str, value: &str) -> Option<String> {
     },
     "cpu.energy-performance-preference" => (&cpu.epp, &cpu.available_epps),
     "cpu.energy-perf-bias" => (&cpu.epb, &cpu.available_epbs),
+    #[expect(
+      clippy::unreachable,
+      reason = "The caller supplies one of these three CPU control fields"
+    )]
     _ => unreachable!("unknown CPU control {field}"),
   };
   control_warning(current.as_deref(), available, value)
@@ -1035,19 +1049,19 @@ fn alternatives_warning(
       _ => return None,
     };
   let candidates = literal_strings(values)?;
-  match candidates
+  candidates
     .iter()
     .find(|value| available.iter().any(|item| item == *value))
-  {
-    Some(value) => cpu_value_warning(cpu, field, value),
-    None => {
-      unavailable_alternatives_warning(
-        &candidates,
-        current.as_deref(),
-        available,
-      )
-    },
-  }
+    .map_or_else(
+      || {
+        unavailable_alternatives_warning(
+          &candidates,
+          current.as_deref(),
+          available,
+        )
+      },
+      |value| cpu_value_warning(cpu, field, value),
+    )
 }
 
 fn literal_strings(values: &[Expression]) -> Option<Vec<&str>> {

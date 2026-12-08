@@ -1,6 +1,11 @@
+#![cfg(test)]
+
 mod support;
 
-use std::sync::atomic::Ordering;
+use std::sync::{
+  Arc,
+  atomic::Ordering,
+};
 
 use dbus::{
   arg::ArgType,
@@ -96,7 +101,7 @@ async fn introspect(
     destination,
     path,
     support::DEADLINE,
-    connection.inner().clone(),
+    Arc::clone(connection.inner()),
   );
   let (xml,): (String,) = bounded(proxy.method_call(
     "org.freedesktop.DBus.Introspectable",
@@ -153,7 +158,7 @@ async fn existing_dbus_endpoints_keep_their_signatures() {
   ] {
     assert_signature(watt, "signal", name, "", signature);
   }
-  let proxy = native(&connection).await;
+  let proxy = native(&connection);
   assert_eq!(
     bounded(proxy.get_property::<u32>("InterfaceVersion"))
       .await
@@ -194,25 +199,25 @@ async fn denied_mutations_leave_live_state_unchanged() {
   let mut daemon =
     Harness::start(&rule("initial", "cpu.governor = 'performance'")).await;
   let connection = daemon.connection();
-  let native = native(&connection).await;
-  let ppd = ppd(&connection).await;
+  let native = native(&connection);
+  let ppd = ppd(&connection);
   let hold = ("power-saver", "test", "watt-process-test");
   daemon.wait_file(GOVERNOR, "performance").await;
   let before: String = call(&native, "GetConfig").await;
   daemon.config(&rule("replacement", "cpu.governor = 'schedutil'"));
 
   daemon.allowed.store(false, Ordering::SeqCst);
-  assert_denied(bounded(native.invoke("Reload", ())).await.unwrap_err());
+  assert_denied(&bounded(native.invoke("Reload", ())).await.unwrap_err());
   assert_eq!(call::<String>(&native, "GetConfig").await, before);
   assert_eq!(daemon.read(GOVERNOR), "performance");
   assert_denied(
-    bounded(ppd.set_property("ActiveProfile", "performance"))
+    &bounded(ppd.set_property("ActiveProfile", "performance"))
       .await
       .unwrap_err(),
   );
   assert_eq!(profile(&native).await, "balanced");
   assert_denied(
-    bounded(ppd.invoke_result::<_, u32>("HoldProfile", hold))
+    &bounded(ppd.invoke_result::<_, u32>("HoldProfile", hold))
       .await
       .unwrap_err(),
   );
@@ -230,10 +235,10 @@ async fn denied_mutations_leave_live_state_unchanged() {
   assert_eq!(profile(&native).await, "power-saver");
 
   let other = Connection::address(&daemon.address).unwrap();
-  let other = support::ppd(&other).await;
+  let other = support::ppd(&other);
   daemon.allowed.store(false, Ordering::SeqCst);
   assert_denied(
-    bounded(other.invoke("ReleaseProfile", (cookie,)))
+    &bounded(other.invoke("ReleaseProfile", (cookie,)))
       .await
       .unwrap_err(),
   );
@@ -272,7 +277,7 @@ async fn applied_settings_keep_legacy_output_and_expose_rule_details() {
   let mut daemon =
     Harness::start(&rule("attributed", "cpu.governor = 'performance'")).await;
   let connection = daemon.connection();
-  let proxy = native(&connection).await;
+  let proxy = native(&connection);
   daemon.wait_file(GOVERNOR, "performance").await;
   let path = daemon.path(GOVERNOR).display().to_string();
   let legacy: Vec<(String, String, String, String)> =
@@ -308,7 +313,7 @@ async fn native_signals_announce_reload_rule_setting_and_capability_changes() {
   let mut daemon =
     Harness::start(&rule("initial", "cpu.governor = 'performance'")).await;
   let connection = daemon.connection();
-  let proxy = native(&connection).await;
+  let proxy = native(&connection);
   daemon.wait_file(GOVERNOR, "performance").await;
   let mut reloads =
     proxy.receive_signal("ConfigurationReloaded").await.unwrap();

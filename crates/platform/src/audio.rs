@@ -4,7 +4,7 @@ use crate::fs;
 
 const AUDIO_MODULES: &[&str] = &["snd_hda_intel", "snd_ac97_codec"];
 
-#[derive(Default, Debug, Clone, PartialEq)]
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub struct Delta {
   pub timeout_seconds:  Option<fs::Setting<u64>>,
@@ -17,6 +17,11 @@ fs::impl_delta!(Delta {
 });
 
 impl Delta {
+  /// Applies power-saving settings to audio modules that expose the controls.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if an existing module parameter cannot be updated.
   pub fn apply(&self) -> misstep::Result<()> {
     for module in AUDIO_MODULES {
       if let Some(timeout) = &self.timeout_seconds {

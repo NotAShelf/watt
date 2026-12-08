@@ -90,50 +90,50 @@ mod named {
 pub enum Expression {
   IsGovernorAvailable {
     #[serde(rename = "is-governor-available")]
-    value: Box<Expression>,
+    value: Box<Self>,
   },
   IsEnergyPerformancePreferenceAvailable {
     #[serde(rename = "is-energy-performance-preference-available")]
-    value: Box<Expression>,
+    value: Box<Self>,
   },
   IsEnergyPerfBiasAvailable {
     #[serde(rename = "is-energy-perf-bias-available")]
-    value: Box<Expression>,
+    value: Box<Self>,
   },
   IsPlatformProfileAvailable {
     #[serde(rename = "is-platform-profile-available")]
-    value: Box<Expression>,
+    value: Box<Self>,
   },
   IsChassisType {
     #[serde(rename = "is-chassis-type")]
-    value: Box<Expression>,
+    value: Box<Self>,
   },
 
   FirstAvailableGovernor {
     #[serde(rename = "first-available-governor")]
-    values: Vec<Expression>,
+    values: Vec<Self>,
   },
   FirstAvailableEnergyPerformancePreference {
     #[serde(rename = "first-available-energy-performance-preference")]
-    values: Vec<Expression>,
+    values: Vec<Self>,
   },
   FirstAvailableEnergyPerfBias {
     #[serde(rename = "first-available-energy-perf-bias")]
-    values: Vec<Expression>,
+    values: Vec<Self>,
   },
   FirstAvailablePlatformProfile {
     #[serde(rename = "first-available-platform-profile")]
-    values: Vec<Expression>,
+    values: Vec<Self>,
   },
 
   IsDriverLoaded {
     #[serde(rename = "is-driver-loaded")]
-    value: Box<Expression>,
+    value: Box<Self>,
   },
 
   IsBatteryAvailable {
     #[serde(rename = "is-battery-available")]
-    value: Box<Expression>,
+    value: Box<Self>,
   },
 
   #[serde(with = "named::frequency_available")]
@@ -154,7 +154,7 @@ pub enum Expression {
 
   CpuUsageSince {
     #[serde(rename = "cpu-usage-since")]
-    duration: Box<Expression>,
+    duration: Box<Self>,
   },
 
   #[serde(with = "named::cpu_temperature")]
@@ -187,7 +187,7 @@ pub enum Expression {
 
   LoadAverageSince {
     #[serde(rename = "load-average-since")]
-    duration: Box<Expression>,
+    duration: Box<Self>,
   },
 
   #[serde(with = "named::lid_closed")]
@@ -242,112 +242,115 @@ pub enum Expression {
 
   String(String),
 
-  List(Vec<Expression>),
+  List(Vec<Self>),
 
   // NUMBER OPERATIONS
   Plus {
     #[serde(rename = "value")]
-    a: Box<Expression>,
+    a: Box<Self>,
     #[serde(rename = "plus")]
-    b: Box<Expression>,
+    b: Box<Self>,
   },
   Minus {
     #[serde(rename = "value")]
-    a: Box<Expression>,
+    a: Box<Self>,
     #[serde(rename = "minus")]
-    b: Box<Expression>,
+    b: Box<Self>,
   },
   Multiply {
     #[serde(rename = "value")]
-    a: Box<Expression>,
+    a: Box<Self>,
     #[serde(rename = "multiply")]
-    b: Box<Expression>,
+    b: Box<Self>,
   },
   Power {
     #[serde(rename = "value")]
-    a: Box<Expression>,
+    a: Box<Self>,
     #[serde(rename = "power")]
-    b: Box<Expression>,
+    b: Box<Self>,
   },
   Divide {
     #[serde(rename = "value")]
-    a: Box<Expression>,
+    a: Box<Self>,
     #[serde(rename = "divide")]
-    b: Box<Expression>,
+    b: Box<Self>,
   },
 
   LessThan {
     #[serde(rename = "value")]
-    a: Box<Expression>,
+    a: Box<Self>,
     #[serde(rename = "is-less-than")]
-    b: Box<Expression>,
+    b: Box<Self>,
   },
   MoreThan {
     #[serde(rename = "value")]
-    a: Box<Expression>,
+    a: Box<Self>,
     #[serde(rename = "is-more-than")]
-    b: Box<Expression>,
+    b: Box<Self>,
   },
 
   Minimum {
     #[serde(rename = "minimum")]
-    numbers: Vec<Expression>,
+    numbers: Vec<Self>,
   },
   Maximum {
     #[serde(rename = "maximum")]
-    numbers: Vec<Expression>,
+    numbers: Vec<Self>,
   },
 
   // BOOLEAN OPERATIONS
   IfElse {
     #[serde(rename = "if")]
-    condition:   Box<Expression>,
+    condition:   Box<Self>,
     #[serde(rename = "then")]
-    consequence: Box<Expression>,
+    consequence: Box<Self>,
     #[serde(default, rename = "else", skip_serializing_if = "is_default")]
-    alternative: Option<Box<Expression>>,
+    alternative: Option<Box<Self>>,
   },
 
   IsUnset {
     #[serde(rename = "is-unset")]
-    a: Box<Expression>,
+    a: Box<Self>,
   },
 
   And {
     #[serde(rename = "value")]
-    a: Box<Expression>,
+    a: Box<Self>,
     #[serde(rename = "and")]
-    b: Box<Expression>,
+    b: Box<Self>,
   },
   Or {
     #[serde(rename = "value")]
-    a: Box<Expression>,
+    a: Box<Self>,
     #[serde(rename = "or")]
-    b: Box<Expression>,
+    b: Box<Self>,
   },
 
   All {
-    all: Vec<Expression>,
+    all: Vec<Self>,
   },
   Any {
-    any: Vec<Expression>,
+    any: Vec<Self>,
   },
 
   Not {
-    not: Box<Expression>,
+    not: Box<Self>,
   },
 
   // OTHER OPERATIONS
   Equal {
     #[serde(rename = "value")]
-    a:      Box<Expression>,
+    a:      Box<Self>,
     #[serde(rename = "is-equal")]
-    b:      Box<Expression>,
-    leeway: Box<Expression>,
+    b:      Box<Self>,
+    leeway: Box<Self>,
   },
 }
 
 impl Expression {
+  /// # Errors
+  ///
+  /// Returns an error unless this is a [`Self::Number`].
   pub fn try_into_number(self) -> misstep::Result<f64> {
     let Self::Number(number) = self else {
       bail!("tried to cast '{self:?}' to a number, failed")
@@ -356,6 +359,9 @@ impl Expression {
     Ok(number)
   }
 
+  /// # Errors
+  ///
+  /// Returns an error unless this is a [`Self::Boolean`].
   pub fn try_into_boolean(self) -> misstep::Result<bool> {
     let Self::Boolean(boolean) = self else {
       bail!("tried to cast '{self:?}' to a boolean, failed")
@@ -364,6 +370,9 @@ impl Expression {
     Ok(boolean)
   }
 
+  /// # Errors
+  ///
+  /// Returns an error unless this is a [`Self::String`].
   pub fn try_into_string(self) -> misstep::Result<String> {
     let Self::String(string) = self else {
       bail!("tried to cast '{self:?}' to a string, failed")
@@ -372,7 +381,10 @@ impl Expression {
     Ok(string)
   }
 
-  pub fn try_into_list(self) -> misstep::Result<Vec<Expression>> {
+  /// # Errors
+  ///
+  /// Returns an error unless this is a [`Self::List`].
+  pub fn try_into_list(self) -> misstep::Result<Vec<Self>> {
     let Self::List(list) = self else {
       bail!("tried to cast '{self:?}' to a list, failed")
     };

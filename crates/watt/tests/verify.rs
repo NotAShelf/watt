@@ -83,7 +83,7 @@ async fn hardware_verification_reports_controls_and_rejects_partial_discovery()
     let output = run(&mut command).await;
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains(error));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     fs::remove_dir(root.join(broken)).unwrap();
   }
   assert_eq!(

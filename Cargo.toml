@@ -8,8 +8,11 @@ description  = "Modern CPU frequency and power management utility for Linux"
 edition      = "2024"
 license      = "MPL-2.0"
 repository   = "https://github.com/notashelf/watt"
-rust-version = "1.95"
+rust-version = "1.95.0"
 version      = "2.0.0-rc1"
+readme       = "README.md"
+keywords     = [ "linux", "power-management", "cpufreq" ]
+categories   = [ "os::linux-apis" ]
 
 [workspace.dependencies]
 # Workspace components
@@ -40,8 +43,77 @@ tokio           = "1.54.1"
 toml            = "1.2.3"
 yansi           = "1.0.1"
 
+# See:
+#  <https://doc.rust-lang.org/rustc/lints/listing/allowed-by-default.html>
 [workspace.lints.clippy]
-absolute_paths = "deny"
+cargo      = { level = "warn", priority = -1 }
+complexity = { level = "warn", priority = -1 }
+nursery    = { level = "warn", priority = -1 }
+pedantic   = { level = "warn", priority = -1 }
+perf       = { level = "warn", priority = -1 }
+style      = { level = "warn", priority = -1 }
+suspicious = { level = "warn", priority = -1 }
+
+# Local overrides for the above lint groups to keep myself sane
+# and some opt-in restriction lints to keep the codebase sane.
+absolute_paths                       = "allow"
+allow_attributes                     = "deny"
+allow_attributes_without_reason      = "deny"
+arbitrary_source_item_ordering       = "allow"
+clone_on_ref_ptr                     = "warn"
+dbg_macro                            = "warn"
+disallowed_methods                   = "deny"
+disallowed_types                     = "deny"
+empty_drop                           = "warn"
+empty_structs_with_brackets          = "warn"
+exit                                 = "warn"
+filetype_is_file                     = "warn"
+get_unwrap                           = "warn"
+implicit_return                      = "allow"
+infinite_loop                        = "warn"
+map_with_unused_argument_over_ranges = "warn"
+lossy_float_literal                  = "warn"
+mem_forget                           = "warn"
+missing_docs_in_private_items        = "allow"
+multiple_crate_versions              = "allow" # :(
+non_ascii_literal                    = "allow"
+non_zero_suggestions                 = "warn"
+pathbuf_init_then_push               = "warn"
+pattern_type_mismatch                = "allow"
+precedence_bits                      = "warn"
+question_mark_used                   = "allow"
+rc_buffer                            = "warn"
+rc_mutex                             = "warn"
+rest_pat_in_fully_bound_structs      = "warn"
+similar_names                        = "allow"
+single_call_fn                       = "allow"
+std_instead_of_core                  = "allow"
+too_long_first_doc_paragraph         = "allow"
+too_many_lines                       = "allow"
+undocumented_unsafe_blocks           = "warn"
+unnecessary_safety_comment           = "warn"
+unused_result_ok                     = "warn"
+unused_trait_names                   = "allow"
+
+# In the honor of a recent Cloudflare regression
+panic       = "deny"
+unwrap_used = "deny"
+
+# Less dangerous, but we'd like to know.
+expect_used   = "warn"
+print_stderr  = "warn"
+print_stdout  = "warn"
+todo          = "warn"
+unimplemented = "warn"
+unreachable   = "warn"
+
+[workspace.lints.rust]
+non_ascii_idents       = "warn" # prevent non-ASCII identifiers
+tail_expr_drop_order   = "warn" # catch temporaries dropped in surprising order
+unit_bindings          = "warn" # catch useless `let _ = expr` bindings
+unsafe_code            = "warn" # guess
+unsafe_op_in_unsafe_fn = "warn" # require unsafe blocks even inside unsafe fn
+unused_unsafe          = "warn" # catch unnecessary unsafe blocks
 
 [profile.release]
 codegen-units = 1

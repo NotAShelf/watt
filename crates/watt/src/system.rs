@@ -132,7 +132,7 @@ impl RuntimeFailures {
     self.seen.clear();
   }
 
-  fn record(&mut self, context: impl Into<String>, error: misstep::Report) {
+  fn record(&mut self, context: impl Into<String>, error: &misstep::Report) {
     const MAX_FAILURES: usize = 32;
 
     let context = context.into();
@@ -175,7 +175,7 @@ impl RuntimeFailures {
     match operation() {
       Ok(value) => Some(value),
       Err(error) => {
-        self.record(context, error);
+        self.record(context, &error);
         None
       },
     }
@@ -292,7 +292,7 @@ fn scan_inventory<T: Eq + Hash>(
     .collect::<HashSet<_>>();
   retire_missing_devices(label, previous, &devices, path);
   *slot = devices;
-  reject_partial_inventory(label, inventory.failures)
+  reject_partial_inventory(label, &inventory.failures)
 }
 
 fn retire_missing_devices<T>(
@@ -317,7 +317,7 @@ fn retire_missing_devices<T>(
 
 fn reject_partial_inventory(
   subsystem: &str,
-  failures: Vec<String>,
+  failures: &[String],
 ) -> misstep::Result<()> {
   if !failures.is_empty() {
     bail!("partial {subsystem} scan failed: {}", failures.join("; "));
@@ -373,13 +373,13 @@ impl System {
         .iter()
         .filter_map(|cpu| cpu.frequency_maximum)
         .max()
-        .map(|frequency| frequency.as_mhz()),
+        .map(watt_platform::cpu::frequency::Frequency::as_mhz),
       cpu_frequency_minimum: self
         .cpus
         .iter()
         .filter_map(|cpu| cpu.frequency_minimum)
         .min()
-        .map(|frequency| frequency.as_mhz()),
+        .map(watt_platform::cpu::frequency::Frequency::as_mhz),
 
       lid_closed: self.lid_closed,
       virtual_machine: self.virtual_machine,
@@ -445,7 +445,7 @@ impl System {
     scan: impl FnOnce(&mut Self) -> misstep::Result<()>,
   ) {
     if let Err(error) = scan(self) {
-      failures.record(context, error);
+      failures.record(context, &error);
     }
   }
 
@@ -498,7 +498,7 @@ impl System {
       }
     }
     self.cpus = cpus;
-    reject_partial_inventory("CPU", inventory.failures)
+    reject_partial_inventory("CPU", &inventory.failures)
   }
 
   fn scan_power_supplies(&mut self) -> misstep::Result<()> {
@@ -564,7 +564,7 @@ impl System {
       }
     }
     self.gpus = gpus;
-    reject_partial_inventory("GPU", inventory.failures)
+    reject_partial_inventory("GPU", &inventory.failures)
   }
 
   fn scan_ac_state(&mut self) -> misstep::Result<()> {
@@ -572,7 +572,7 @@ impl System {
       .power_supplies
       .iter()
       .any(|power_supply| power_supply.is_ac())
-      || self.is_desktop()?;
+      || Self::is_desktop()?;
     Ok(())
   }
 
@@ -600,14 +600,18 @@ impl System {
     while self.cpu_log.len() >= HISTORY_SAMPLE_LIMIT {
       self.cpu_log.pop_front();
     }
+    #[expect(
+      clippy::cast_precision_loss,
+      reason = "CPU and sensor counts fit exactly in f64"
+    )]
+    let (cpu_count, sensor_count) =
+      (self.cpus.len() as f64, self.cpu_temperatures.len() as f64);
     self.cpu_log.push_back(CpuLog {
       at,
       usage: self.cpus.iter().map(|cpu| cpu.current_usage()).sum::<f64>()
-        / self.cpus.len() as f64,
-      temperature: (!self.cpu_temperatures.is_empty()).then(|| {
-        self.cpu_temperatures.values().sum::<f64>()
-          / self.cpu_temperatures.len() as f64
-      }),
+        / cpu_count,
+      temperature: (!self.cpu_temperatures.is_empty())
+        .then(|| self.cpu_temperatures.values().sum::<f64>() / sensor_count),
       load_average: self.load_average_1min,
     });
   }
@@ -616,10 +620,9 @@ impl System {
     let (charge_sum, charge_count) = self.power_supplies.iter().fold(
       (0.0, 0u32),
       |(sum, count), power_supply| {
-        match power_supply.charge_percent {
-          Some(charge) => (sum + charge, count + 1),
-          None => (sum, count),
-        }
+        power_supply
+          .charge_percent
+          .map_or((sum, count), |charge| (sum + charge, count + 1))
       },
     );
     if charge_count == 0 {
@@ -630,7 +633,7 @@ impl System {
     }
     self.power_supply_log.push_back(PowerSupplyLog {
       at,
-      charge: charge_sum / charge_count as f64,
+      charge: charge_sum / f64::from(charge_count),
     });
   }
 
@@ -650,10 +653,15 @@ impl System {
           )
         },
       );
-    self.battery_cycles =
-      (cycle_count > 0).then(|| cycle_sum as f64 / cycle_count as f64);
+    #[expect(
+      clippy::cast_precision_loss,
+      reason = "Average battery telemetry without narrowing the raw cycle sum"
+    )]
+    let battery_cycles =
+      (cycle_count > 0).then(|| cycle_sum as f64 / f64::from(cycle_count));
+    self.battery_cycles = battery_cycles;
     self.battery_health =
-      (health_count > 0).then(|| health_sum / health_count as f64);
+      (health_count > 0).then(|| health_sum / f64::from(health_count));
   }
 
   fn scan_temperatures(&mut self) -> misstep::Result<()> {
@@ -754,7 +762,15 @@ impl System {
           zone_path.display()
         )
       })
-      .map(|temperature| temperature.map(|value| value as f64 / 1000.0))
+      .map(|temperature| temperature.map(Self::millidegrees_to_celsius))
+  }
+
+  #[expect(
+    clippy::cast_precision_loss,
+    reason = "Convert signed sysfs readings to Celsius without narrowing them"
+  )]
+  fn millidegrees_to_celsius(millidegrees: i64) -> f64 {
+    millidegrees as f64 / 1000.0
   }
 
   fn get_temperatures(
@@ -815,7 +831,7 @@ impl System {
             '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
           ])
           .trim_start()
-          .trim_start_matches("-")
+          .trim_start_matches('-')
       };
 
       log::debug!(
@@ -842,12 +858,10 @@ impl System {
       else {
         continue;
       };
-      log::debug!(
-        "temperature content: {celsius} celsius",
-        celsius = temperature_mc as f64 / 1000.0,
-      );
+      let temperature = Self::millidegrees_to_celsius(temperature_mc);
+      log::debug!("temperature content: {temperature} celsius");
 
-      temperatures.insert(key, temperature_mc as f64 / 1000.0);
+      temperatures.insert(key, temperature);
     }
 
     Ok(())
@@ -874,6 +888,8 @@ impl System {
 
   // Read kernel interfaces directly so lid detection needs no extra library.
   fn scan_lid_state(&mut self) -> misstep::Result<()> {
+    const INPUT_PATH: &str = "/sys/class/input";
+
     log::trace!("scanning lid state");
 
     let acpi_lid_paths = [
@@ -892,8 +908,6 @@ impl System {
         return Ok(());
       }
     }
-
-    const INPUT_PATH: &str = "/sys/class/input";
 
     if let Some(input_entries) =
       fs::read_dir(INPUT_PATH).context("failed to read input device entries")?
@@ -960,7 +974,7 @@ impl System {
     Ok(())
   }
 
-  fn is_desktop(&mut self) -> misstep::Result<bool> {
+  fn is_desktop() -> misstep::Result<bool> {
     log::debug!("checking chassis type to determine if system is a desktop");
     if let Some(chassis_type) = fs::read("/sys/class/dmi/id/chassis_type")
       .context("failed to read chassis type")?
@@ -1016,7 +1030,7 @@ impl System {
   }
 
   fn cpu_history(&self, now: Instant) -> CpuHistory {
-    let mut samples = 0;
+    let mut samples = 0u16;
     let mut temperature_samples = 0;
     let mut usage_sum = 0.0;
     let mut usage_change_sum = 0.0;
@@ -1044,16 +1058,16 @@ impl System {
 
     let volatility = (ordered && samples > 1).then(|| {
       CpuVolatility {
-        usage:       usage_change_sum / (samples - 1) as f64,
+        usage:       usage_change_sum / f64::from(samples - 1),
         temperature: (temperature_changes > 0)
-          .then(|| temperature_change_sum / temperature_changes as f64),
+          .then(|| temperature_change_sum / f64::from(temperature_changes)),
       }
     });
     let idle = volatility.as_ref().is_some_and(|vol| {
-      usage_sum / (samples as f64) < 0.1 && vol.usage < 0.05
+      usage_sum / f64::from(samples) < 0.1 && vol.usage < 0.05
     });
     CpuHistory {
-      samples,
+      samples: usize::from(samples),
       temperature_samples,
       idle,
       volatility,
@@ -1103,11 +1117,11 @@ impl System {
 
 /// Scales linearly to 2 minutes, then logarithmically, up to a factor of 5.
 fn idle_multiplier(idle_for: Duration) -> f64 {
-  let seconds = idle_for.as_secs();
-  let factor = if seconds < 120 {
-    seconds as f64 / 120.0
+  let seconds = Duration::from_secs(idle_for.as_secs()).as_secs_f64();
+  let factor = if seconds < 120.0 {
+    seconds / 120.0
   } else {
-    (seconds as f64 / 60.0).log2()
+    (seconds / 60.0).log2()
   };
 
   (1.0 + factor).clamp(1.0, 5.0)
@@ -1265,6 +1279,7 @@ impl DaemonState {
     state
   }
 
+  #[must_use]
   pub fn config(&self) -> &str {
     &self.config
   }
@@ -1306,10 +1321,17 @@ impl DaemonState {
     self.applied_settings = fs::applied_settings();
   }
 
+  #[must_use]
   pub fn active_profile(&self) -> profile::PowerProfile {
     self.profile.get_effective_profile()
   }
 
+  /// Sets the preferred profile and returns the cookies of the cleared holds.
+  ///
+  /// # Errors
+  ///
+  /// If a state file is configured and saving fails, returns an error without
+  /// changing the preference or clearing the holds.
   pub fn set_active_profile(
     &mut self,
     profile: profile::PowerProfile,
@@ -1321,6 +1343,7 @@ impl DaemonState {
     Ok(self.profile.set_preference(profile))
   }
 
+  #[must_use]
   pub fn profile_holds(&self) -> Vec<profile::ProfileHold> {
     self.profile.get_holds()
   }
@@ -1353,10 +1376,22 @@ impl DaemonState {
       .add_checked_hold(check, profile, reason, application_id)
   }
 
+  /// Releases a profile hold that is not owned by a D-Bus client.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if `cookie` does not identify a hold or the hold belongs
+  /// to a D-Bus client.
   pub fn release_profile_hold(&mut self, cookie: u32) -> misstep::Result<()> {
     self.profile.release_hold(cookie)
   }
 
+  /// Releases a profile hold. If `owner` is supplied, it must match the hold.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`profile::ReleaseHoldError::NotFound`] for an unknown cookie,
+  /// or [`profile::ReleaseHoldError::NotOwner`] if the owner does not match.
   pub fn release_profile_hold_for(
     &mut self,
     cookie: u32,
@@ -1373,14 +1408,17 @@ impl DaemonState {
     self.profile.release_bus_holds();
   }
 
-  pub fn rule_count(&self) -> usize {
+  #[must_use]
+  pub const fn rule_count(&self) -> usize {
     self.rule_count
   }
 
+  #[must_use]
   pub fn cpu_count(&self) -> usize {
     self.system.cpus.len()
   }
 
+  #[must_use]
   pub fn cpu_policies(&self) -> Vec<Arc<Policy>> {
     self
       .system
@@ -1394,6 +1432,7 @@ impl DaemonState {
       .collect()
   }
 
+  #[must_use]
   pub fn cpu_capabilities(&self) -> Vec<CpuCapabilities> {
     let mut capabilities: Vec<_> = self
       .system
@@ -1412,10 +1451,10 @@ impl DaemonState {
           epbs:              cpu.available_epbs.clone(),
           minimum_khz:       cpu
             .frequency_minimum
-            .map(|frequency| frequency.as_khz()),
+            .map(watt_platform::cpu::frequency::Frequency::as_khz),
           maximum_khz:       cpu
             .frequency_maximum
-            .map(|frequency| frequency.as_khz()),
+            .map(watt_platform::cpu::frequency::Frequency::as_khz),
         }
       })
       .collect();
@@ -1423,18 +1462,22 @@ impl DaemonState {
     capabilities
   }
 
-  pub fn boost_capabilities(&self) -> Option<&cpu::BoostCapabilities> {
+  #[must_use]
+  pub const fn boost_capabilities(&self) -> Option<&cpu::BoostCapabilities> {
     self.system.boost_capabilities.as_ref()
   }
 
+  #[must_use]
   pub fn latest_cpu_log(&self) -> Option<CpuLog> {
     self.system.cpu_log.back().cloned()
   }
 
+  #[must_use]
   pub fn is_discharging(&self) -> bool {
     self.system.is_discharging()
   }
 
+  #[must_use]
   pub fn performance_degraded(&self) -> Option<&str> {
     self
       .performance_degraded
@@ -1442,51 +1485,62 @@ impl DaemonState {
       .filter(|_| self.active_profile() == profile::PowerProfile::Performance)
   }
 
-  pub(crate) fn polling_delay(&self) -> Option<Duration> {
+  pub(crate) const fn polling_delay(&self) -> Option<Duration> {
     self.system.polling_delay
   }
 
+  #[must_use]
   pub fn last_applied_rules(&self) -> Vec<String> {
     self.last_applied_rules.clone()
   }
 
-  pub fn error_count(&self) -> usize {
+  #[must_use]
+  pub const fn error_count(&self) -> usize {
     self.error_count
   }
 
+  #[must_use]
   pub fn latest_error(&self) -> Option<&str> {
     self.latest_error.as_deref()
   }
 
+  #[must_use]
   pub fn recent_errors(&self) -> Vec<String> {
     self.recent_errors.clone()
   }
 
+  #[must_use]
   pub fn degraded_conditions(&self) -> &[DegradedCondition] {
     &self.degraded_conditions
   }
 
-  pub fn evaluation_count(&self) -> u64 {
+  #[must_use]
+  pub const fn evaluation_count(&self) -> u64 {
     self.evaluation_count
   }
 
-  pub fn polling_diagnostics(&self) -> &PollingDiagnostics {
+  #[must_use]
+  pub const fn polling_diagnostics(&self) -> &PollingDiagnostics {
     &self.polling_diagnostics
   }
 
+  #[must_use]
   pub fn device_capabilities(&self) -> &[DeviceCapabilities] {
     &self.system.device_capabilities
   }
 
+  #[must_use]
   pub fn rule_metadata(&self) -> &[(String, u16)] {
     &self.rule_metadata
   }
 
+  #[must_use]
   pub fn applied_settings(&self) -> Vec<fs::AppliedSetting> {
     self.applied_settings.clone()
   }
 
   /// Logical CPUs affected by a write to a CPU policy or per-CPU control.
+  #[must_use]
   pub fn setting_cpus(&self, path: &Path) -> Vec<u32> {
     let policy = self
       .system
@@ -1724,7 +1778,7 @@ fn apply_actions(
   for failure in fs::restore_unmanaged_settings() {
     runtime_failures.record(
       format!("setting restoration for {}", failure.path.display()),
-      misstep::report!("{}", failure.message),
+      &misstep::report!("{}", failure.message),
     );
   }
 }
@@ -1906,6 +1960,13 @@ async fn reload_daemon_config(
   Ok(())
 }
 
+/// Runs the daemon until it receives a shutdown signal.
+///
+/// # Errors
+///
+/// Returns an error if rules are not sorted by priority, the configuration
+/// cannot be serialized, configured metrics cannot start, or a signal
+/// listener fails.
 pub async fn run_daemon(
   config: config::DaemonConfig,
   config_path: Option<PathBuf>,

@@ -12,7 +12,7 @@ use misstep::ResultExt as _;
 pub const HISTORY_SAMPLE_LIMIT: usize = 100;
 pub const MAX_POLL_INTERVAL_SECONDS: u64 = 30;
 
-pub(super) fn parse_window(input: &str) -> misstep::Result<Duration> {
+pub fn parse_window(input: &str) -> misstep::Result<Duration> {
   let duration = SpanParser::new()
     .parse_unsigned_duration(input)
     .context("expected a non-negative elapsed duration")?;

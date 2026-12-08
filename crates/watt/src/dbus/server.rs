@@ -6,6 +6,7 @@ use std::{
 
 use dbus::{
   Message,
+  channel::MatchingReceiver as _,
   message::MatchRule,
   nonblock::{
     MsgMatch,
@@ -61,6 +62,12 @@ use crate::{
 
 type OwnerChanges = (MsgMatch, UnboundedReceiver<Message>);
 
+/// Serves the Watt and Power Profiles interfaces on the system D-Bus.
+///
+/// # Errors
+///
+/// Returns the last error after five failed attempts. An attempt can fail
+/// while connecting, claiming a bus name, or processing notifications.
 pub async fn start(
   state: Arc<RwLock<DaemonState>>,
   applied_rules: watch::Receiver<Vec<String>>,
@@ -71,7 +78,7 @@ pub async fn start(
   let mut attempt: u32 = 0;
   loop {
     match try_start(
-      state.clone(),
+      Arc::clone(&state),
       applied_rules.clone(),
       reload.clone(),
       reload_results.resubscribe(),
@@ -86,7 +93,7 @@ pub async fn start(
           log::error!("D-Bus server failed after {attempt} attempts, bailing");
           return Err(error);
         }
-        let delay = Duration::from_secs(2 * attempt as u64);
+        let delay = Duration::from_secs(2 * u64::from(attempt));
         log::info!(
           "retrying D-Bus in {delay_secs}s",
           delay_secs = delay.as_secs()
@@ -106,7 +113,7 @@ async fn try_start(
   let (resource, connection) = tokio_dbus::new_system_sync()?;
   let result = run_connection(
     connection,
-    state.clone(),
+    Arc::clone(&state),
     applied_rules,
     reload,
     reload_results,
@@ -127,7 +134,7 @@ pub(crate) async fn run_connection(
 ) -> Result<(), dbus::Error> {
   tokio::pin!(resource);
   let owner_changes = tokio::select! {
-    result = serve(&connection, state.clone(), reload) => result?,
+    result = serve(&connection, Arc::clone(&state), reload) => result?,
     error = &mut resource => return Err(connection_closed(error)),
   };
   log::info!("D-Bus server started");
@@ -166,20 +173,19 @@ async fn serve(
   let owner_changes = subscribe_owners(connection).await?;
   let mut crossroads = Crossroads::new();
   crossroads.set_async_support(Some((
-    connection.clone(),
+    Arc::<SyncConnection>::clone(connection),
     Box::new(|future| {
       tokio::spawn(future);
     }),
   )));
-  let ppd = ppd::register(&mut crossroads, connection.clone());
-  let watt = watt::register(&mut crossroads, connection.clone());
+  let ppd = ppd::register(&mut crossroads, Arc::clone(connection));
+  let watt = watt::register(&mut crossroads, Arc::clone(connection));
   crossroads.insert(
     ppd::PATH,
     &[ppd],
-    PowerProfilesInterface::new(state.clone()),
+    PowerProfilesInterface::new(Arc::clone(&state)),
   );
   crossroads.insert(watt::PATH, &[watt], WattInterface::new(state, reload));
-  use dbus::channel::MatchingReceiver as _;
   connection.start_receive(
     MatchRule::new_method_call(),
     Box::new(move |message, connection| {
@@ -226,8 +232,7 @@ async fn owner_changed(
     "removed {} profile hold(s) for disconnected owner {name}",
     released.len()
   );
-  PowerProfilesInterface::new(state.clone())
-    .notify_holds_changed(connection, &released);
+  ppd::notify_holds_changed(connection, &released);
   Ok(())
 }
 

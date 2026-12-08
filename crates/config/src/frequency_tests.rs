@@ -109,7 +109,7 @@ fn cpu_selectors_validate_indices_and_treat_lists_as_sets() {
 fn resume_latency_rules_reject_unrepresentable_values() {
   let cpus = HashSet::from([Arc::new(cpu::Cpu::default())]);
   with_cpu_state(&cpus, |state| {
-    for value in [-1.0, 0.5, u64::MAX as f64, f64::NAN, f64::INFINITY] {
+    for value in [-1.0, 0.5, 2.0_f64.powi(64), f64::NAN, f64::INFINITY] {
       let rule = CpusDelta {
         pm_qos_resume_latency_us: Some(Expression::Number(value)),
         ..CpusDelta::default()

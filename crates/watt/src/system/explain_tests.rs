@@ -1,4 +1,5 @@
 use std::{
+  fmt::Write as _,
   fs as stdfs,
   io::ErrorKind,
   os::unix::fs::symlink,
@@ -220,7 +221,7 @@ fn cadence_diagnostics_explain_idle_smoothing_and_bounds() {
   let system = System {
     cpu_log: VecDeque::from([
       CpuLog {
-        at:           now - Duration::from_secs(1),
+        at:           now.checked_sub(Duration::from_secs(1)).unwrap(),
         usage:        0.01,
         temperature:  Some(40.0),
         load_average: 0.0,
@@ -237,7 +238,7 @@ fn cadence_diagnostics_explain_idle_smoothing_and_bounds() {
   let diagnostics = PollingDiagnostics::calculate(
     &system,
     Some(Duration::from_secs(60)),
-    now - Duration::from_secs(3600),
+    now.checked_sub(Duration::from_secs(3600)).unwrap(),
     now,
     &system.cpu_history(now),
   );
@@ -262,7 +263,7 @@ fn duration_diagnostics_report_availability_and_bound_requirements() {
   let system = System {
     cpu_log: VecDeque::from([
       CpuLog {
-        at:           now - Duration::from_secs(10),
+        at:           now.checked_sub(Duration::from_secs(10)).unwrap(),
         usage:        0.5,
         temperature:  None,
         load_average: 1.0,
@@ -277,7 +278,7 @@ fn duration_diagnostics_report_availability_and_bound_requirements() {
     ..System::default()
   };
   let config = config::DaemonConfig::parse(
-    r#"
+    r"
 [[rule]]
 name='samples'
 priority=1
@@ -286,7 +287,7 @@ if.all=[
   {value={cpu-usage-since='30000ms'},is-more-than=0},
 ]
 cpu.turbo={if=false,then={value={load-average-since='10sec'},is-more-than=0},else=true}
-"#,
+",
   )
   .unwrap();
   let requirements = diagnostics::duration_requirements(&config.rules);
@@ -310,17 +311,17 @@ cpu.turbo={if=false,then={value={load-average-since='10sec'},is-more-than=0},els
   assert_eq!(load.sample_count, 0);
   assert!(!load.available);
 
-  let rules: String = (1..=100)
-    .map(|number| {
-      format!(
-        r#"[[rule]]
+  let mut rules = String::new();
+  for number in 1..=100 {
+    writeln!(
+      rules,
+      r"[[rule]]
 name='r{number}'
 priority={number}
-if={{value={{cpu-usage-since='{number}sec'}},is-more-than=0}}
-"#
-      )
-    })
-    .collect();
+if={{value={{cpu-usage-since='{number}sec'}},is-more-than=0}}"
+    )
+    .unwrap();
+  }
   let config = config::DaemonConfig::parse(&rules).unwrap();
   let bounded = diagnostics::duration_requirements(&config.rules);
   diagnostics.update_requirements(&bounded, &system, now);
@@ -464,7 +465,7 @@ fn repeated_partial_inventory_keeps_original_until_rediscovery() {
   system.scan_disks().unwrap();
   apply_rules(&system, &[], &mut RuntimeFailures::default());
   assert_eq!(stdfs::read_to_string(scheduler).unwrap(), "mq-deadline");
-  assert!(fs::applied_settings().is_empty());
+  assert_eq!(fs::applied_settings(), Vec::<fs::AppliedSetting>::new());
 }
 
 #[test]
@@ -492,7 +493,7 @@ fn maximum_valid_duration_uses_exact_window_for_all_retained_samples() {
       .rev()
       .map(|seconds| {
         CpuLog {
-          at:           now - Duration::from_secs(seconds),
+          at:           now.checked_sub(Duration::from_secs(seconds)).unwrap(),
           usage:        0.5,
           temperature:  None,
           load_average: 1.0,
@@ -502,12 +503,12 @@ fn maximum_valid_duration_uses_exact_window_for_all_retained_samples() {
     ..System::default()
   };
   let config = config::DaemonConfig::parse(
-    r#"
+    r"
 [[rule]]
 name='huge-window'
 priority=6
 if={value={cpu-usage-since='18446744073709551615sec'},is-more-than=0}
-"#,
+",
   )
   .unwrap();
   let requirements = diagnostics::duration_requirements(&config.rules);
@@ -523,7 +524,7 @@ fn constant_duration_branches_resolve_but_dynamic_windows_are_explicit() {
   let now = Instant::now();
   let system = System {
     cpu_log: VecDeque::from([CpuLog {
-      at:           now - Duration::from_secs(10),
+      at:           now.checked_sub(Duration::from_secs(10)).unwrap(),
       usage:        0.5,
       temperature:  None,
       load_average: 1.0,
@@ -531,7 +532,7 @@ fn constant_duration_branches_resolve_but_dynamic_windows_are_explicit() {
     ..System::default()
   };
   let config = config::DaemonConfig::parse(
-    r#"
+    r"
 [[rule]]
 name='constant'
 priority=1
@@ -540,7 +541,7 @@ if={value={cpu-usage-since={if=true,then='30sec',else='1sec'}},is-more-than=0}
 name='dynamic'
 priority=2
 if={value={cpu-usage-since={if='?discharging',then='30sec',else='1sec'}},is-more-than=0}
-"#,
+",
   )
   .unwrap();
   let requirements = diagnostics::duration_requirements(&config.rules);
