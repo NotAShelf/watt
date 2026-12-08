@@ -18,6 +18,7 @@ use std::{
     PathBuf,
   },
   process,
+  thread,
 };
 
 #[cfg(not(unix))]
@@ -86,7 +87,7 @@ impl Drop for LockFile {
   fn drop(&mut self) {
     // Release the lock even if a duplicated file handle outlives the guard.
     if let Err(error) = self.lock.unlock()
-      && !std::thread::panicking()
+      && !thread::panicking()
     {
       panic!("failed to release lock: {error}");
     }
@@ -99,7 +100,6 @@ impl LockFile {
   }
 
   pub fn acquire(lock_path: &Path) -> Result<Self, LockFileError> {
-    // Ensure parent directory exists with proper permissions
     if let Some(parent) = lock_path.parent()
       && !parent.exists()
     {
