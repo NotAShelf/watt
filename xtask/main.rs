@@ -28,16 +28,14 @@ enum Command {
   },
 }
 
-fn completion_shells() -> [(caress::Shell, &'static str, &'static str); 6] {
-  [
-    (caress::Shell::Bash, "", ""),
-    (caress::Shell::Elvish, "", "elv"),
-    (caress::Shell::Fish, "", "fish"),
-    (caress::Shell::PowerShell, "_", "ps1"),
-    (caress::Shell::Zsh, "_", ""),
-    (caress::Shell::Nu, "", "nu"),
-  ]
-}
+const COMPLETIONS: [(caress::Shell, &str); 6] = [
+  (caress::Shell::Bash, "watt"),
+  (caress::Shell::Elvish, "watt.elv"),
+  (caress::Shell::Fish, "watt.fish"),
+  (caress::Shell::PowerShell, "_watt.ps1"),
+  (caress::Shell::Zsh, "_watt"),
+  (caress::Shell::Nu, "watt.nu"),
+];
 
 fn main() {
   let cli = Cli::parse();
@@ -58,14 +56,12 @@ fn create_dist_files(
 ) -> Result<(), Box<dyn error::Error>> {
   println!("creating distribution files...");
 
-  // Create directories if they don't exist.
   fs::create_dir_all(completions_dir)?;
 
   println!("generating shell completions...");
 
-  for (shell, prefix, ext) in completion_shells() {
-    let mut path = completions_dir.join(format!("{prefix}watt"));
-    path.set_extension(ext);
+  for (shell, filename) in COMPLETIONS {
+    let path = completions_dir.join(filename);
     fs::write(&path, shell.script("watt"))?;
 
     println!("  created: {path}", path = path.display());
