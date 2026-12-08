@@ -17,7 +17,7 @@ watt-config   = { path = "./crates/config", version = "2.0.0-rc1" }
 watt-platform = { path = "./crates/platform", version = "2.0.0-rc1" }
 
 # Other dependencies
-pound   = "0.6.1"
+pound   = "0.6.2"
 misstep = "0.4.1"
 caress  = "0.3.0"
 
@@ -33,7 +33,7 @@ num_cpus        = "1.17.0"
 rustix          = "1.1.6"
 schemars        = "1.2.3"
 serde           = "1.0.229"
-serde_json      = "1.0.154"
+serde_json      = "1.0.157"
 tempfile        = "3.27.0"
 tiny_http       = "0.12.0"
 tokio           = "1.54.1"
