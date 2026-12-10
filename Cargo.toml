@@ -9,15 +9,15 @@ edition      = "2024"
 license      = "MPL-2.0"
 repository   = "https://github.com/notashelf/watt"
 rust-version = "1.95.0"
-version      = "2.0.0-rc1"
+version      = "2.0.0-rc2"
 readme       = "README.md"
 keywords     = [ "linux", "power-management", "cpufreq" ]
 categories   = [ "os::linux-apis" ]
 
 [workspace.dependencies]
 # Workspace components
-watt-config   = { path = "./crates/config", version = "2.0.0-rc1" }
-watt-platform = { path = "./crates/platform", version = "2.0.0-rc1" }
+watt-config   = { path = "./crates/config", version = "2.0.0-rc2" }
+watt-platform = { path = "./crates/platform", version = "2.0.0-rc2" }
 
 # Other dependencies
 pound   = "0.6.2"

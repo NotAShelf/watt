@@ -796,7 +796,7 @@ checksum = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
 
 [[package]]
 name = "watt"
-version = "2.0.0-rc1"
+version = "2.0.0-rc2"
 dependencies = [
  "caress",
  "dbus",
@@ -823,7 +823,7 @@ dependencies = [
 
 [[package]]
 name = "watt-config"
-version = "2.0.0-rc1"
+version = "2.0.0-rc2"
 dependencies = [
  "jiff",
  "log",
@@ -837,7 +837,7 @@ dependencies = [
 
 [[package]]
 name = "watt-platform"
-version = "2.0.0-rc1"
+version = "2.0.0-rc2"
 dependencies = [
  "log",
  "misstep",
@@ -884,7 +884,7 @@ checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 
 [[package]]
 name = "xtask"
-version = "2.0.0-rc1"
+version = "2.0.0-rc2"
 dependencies = [
  "caress",
  "pound",
