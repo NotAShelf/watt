@@ -13,6 +13,7 @@ inputs: {
 
   format = pkgs.formats.toml {};
   cfgFile = format.generate "watt-config.toml" cfg.settings;
+  useModuleConfig = cfg.settings != {};
 
   conflictingServices = [
     "power-profiles-daemon"
@@ -41,12 +42,14 @@ in {
     services.dbus.packages = [cfg.package];
     security.polkit.enable = mkDefault true;
 
-    environment.etc."watt.toml".source = cfgFile;
+    environment.etc."watt.toml" = mkIf useModuleConfig {
+      source = cfgFile;
+    };
 
     systemd.services.watt = {
       wantedBy = ["multi-user.target"];
       conflicts = map (service: "${service}.service") conflictingServices;
-      reloadTriggers = [cfgFile];
+      reloadTriggers = lib.lists.optional useModuleConfig cfgFile;
       serviceConfig = {
         WorkingDirectory = "";
         ExecStart = getExe cfg.package;
@@ -56,10 +59,11 @@ in {
         RuntimeDirectory = "watt";
         RuntimeDirectoryMode = "0755";
         StateDirectory = "watt";
-        Environment = [
-          "WATT_CONFIG=/etc/watt.toml"
-          "WATT_STATE_PATH=%S/watt/profile.toml"
-        ];
+        Environment =
+          [
+            "WATT_STATE_PATH=%S/watt/profile.toml"
+          ]
+          ++ lib.lists.optional useModuleConfig "WATT_CONFIG=/etc/watt.toml";
       };
     };
 
