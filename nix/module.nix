@@ -8,6 +8,7 @@ inputs: {
   inherit (lib.options) mkOption mkEnableOption mkPackageOption;
   inherit (lib.types) submodule;
   inherit (lib.meta) getExe;
+  inherit (lib.lists) optional;
 
   cfg = config.services.watt;
 
@@ -49,7 +50,7 @@ in {
     systemd.services.watt = {
       wantedBy = ["multi-user.target"];
       conflicts = map (service: "${service}.service") conflictingServices;
-      reloadTriggers = lib.lists.optional useModuleConfig cfgFile;
+      reloadTriggers = optional useModuleConfig cfgFile;
       serviceConfig = {
         WorkingDirectory = "";
         ExecStart = getExe cfg.package;
@@ -63,7 +64,7 @@ in {
           [
             "WATT_STATE_PATH=%S/watt/profile.toml"
           ]
-          ++ lib.lists.optional useModuleConfig "WATT_CONFIG=/etc/watt.toml";
+          ++ optional useModuleConfig "WATT_CONFIG=/etc/watt.toml";
       };
     };
 
