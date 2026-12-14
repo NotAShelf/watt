@@ -46,7 +46,8 @@ Supported CPU fields:
 - `cpu.for`: list of CPU IDs
 - `cpu.governor`: CPU frequency governor string
 - `cpu.energy-performance-preference`: EPP name or integer from `0` to `255`
-- `cpu.energy-perf-bias`: EPB string
+- `cpu.energy-perf-bias`: EPB name, or a number from `0` to `15` as a string. The
+  kernel reads a name back as its number, which Watt reports as `translated`
 - `cpu.frequency-mhz-minimum`: positive minimum scaling frequency in MHz,
   rounded to the nearest kHz
 - `cpu.frequency-mhz-maximum`: positive maximum scaling frequency in MHz,

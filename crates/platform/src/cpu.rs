@@ -533,7 +533,10 @@ impl Cpu {
     let epp = numeric.as_deref().unwrap_or(epp);
     let path = self.cpufreq_path("energy_performance_preference");
 
-    let observed = self.write_epp(&path, epp).with_context(|| {
+    let observed = write_translated(&path, epp, "CPU EPP", |observed| {
+      self.accepts_epp_translation(epp, observed)
+    })
+    .with_context(|| {
       format!(
         "this probably means that {self} doesn't exist or doesn't support \
          changing EPP"
@@ -545,28 +548,6 @@ impl Cpu {
     log::trace!("CPU {number} EPP set to {epp}", number = self.number);
 
     Ok(())
-  }
-
-  fn write_epp(&self, path: &Path, epp: &str) -> misstep::Result<String> {
-    let current = fs::read(path)?.context("CPU EPP control is unavailable")?;
-    if current == epp {
-      fs::keep_setting(path, &current);
-      return Ok(current);
-    }
-
-    fs::write(path, epp)?;
-    let observed =
-      fs::read(path)?.context("CPU EPP disappeared after it was written")?;
-    if observed == epp {
-      fs::observe(path, &observed);
-      return Ok(observed);
-    }
-    if self.accepts_epp_translation(epp, &observed) {
-      fs::observe_translation(path, &observed);
-      return Ok(observed);
-    }
-    fs::observe(path, &observed);
-    bail!("CPU EPP did not retain '{epp}'; observed '{observed}'");
   }
 
   /// `intel_pstate` reports a preference name instead of the raw EPP only when
@@ -626,7 +607,8 @@ impl Cpu {
   /// # Errors
   ///
   /// Returns an error if the bias is unavailable, the control cannot be
-  /// accessed, or the kernel does not retain the requested value.
+  /// accessed, or readback matches neither the requested value nor the number
+  /// the kernel stores for a requested name.
   pub fn set_epb(&mut self, epb: &str) -> misstep::Result<()> {
     self.validate_available(
       "EPB value",
@@ -638,14 +620,17 @@ impl Cpu {
     let path =
       format!("/sys/devices/system/cpu/cpu{number}/power/energy_perf_bias");
 
-    fs::write_verified(&path, epb, "CPU EPB").with_context(|| {
+    let observed = write_translated(&path, epb, "CPU EPB", |observed| {
+      is_epb_translation(epb, observed)
+    })
+    .with_context(|| {
       format!(
         "this probably means that {self} doesn't exist or doesn't support \
          changing EPB"
       )
     })?;
 
-    self.epb = Some(epb.to_owned());
+    self.epb = Some(observed);
 
     log::trace!("CPU {number} EPB set to {epb}", number = self.number);
 
@@ -758,6 +743,50 @@ impl Cpu {
       .map(|boost| boost.read())
       .transpose()
   }
+}
+
+/// Writes a setting and returns its readback, which must be the requested value
+/// or a translation of it that `accepts` allows.
+fn write_translated(
+  path: impl AsRef<Path>,
+  value: &str,
+  setting: &str,
+  accepts: impl FnOnce(&str) -> bool,
+) -> misstep::Result<String> {
+  let path = path.as_ref();
+  let current = fs::read(path)?
+    .with_context(|| format!("{setting} control is unavailable"))?;
+  if current == value {
+    fs::keep_setting(path, &current);
+    return Ok(current);
+  }
+
+  fs::write(path, value)?;
+  let observed = fs::read(path)?
+    .with_context(|| format!("{setting} disappeared after it was written"))?;
+  if observed == value {
+    fs::observe(path, &observed);
+    return Ok(observed);
+  }
+  if accepts(&observed) {
+    fs::observe_translation(path, &observed);
+    return Ok(observed);
+  }
+  fs::observe(path, &observed);
+  bail!("{setting} did not retain '{value}'; observed '{observed}'");
+}
+
+/// The kernel accepts EPB names but always reports the number it stored.
+/// `normal` is 7 instead of 6 on some Alder Lake and Raptor Lake CPUs.
+fn is_epb_translation(requested: &str, observed: &str) -> bool {
+  matches!(
+    (requested, observed),
+    ("performance", "0")
+      | ("balance-performance", "4")
+      | ("normal", "6" | "7")
+      | ("balance-power", "8")
+      | ("power", "15")
+  )
 }
 
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
@@ -1017,6 +1046,45 @@ vendor : second vendor",
     delta.apply(&mut cpu).unwrap();
     assert_eq!(stdfs::read_to_string(fixture.path(epb)).unwrap(), "0");
     assert_eq!(cpu.epb.as_deref(), Some("0"));
+  }
+
+  #[test]
+  fn named_epb_accepts_only_its_own_numeric_readback() {
+    for (requested, observed, accepted) in [
+      ("performance", "0", true),
+      ("balance-performance", "4", true),
+      ("normal", "6", true),
+      ("normal", "7", true),
+      ("balance-power", "8", true),
+      ("power", "15", true),
+      ("power", "6", false),
+      ("performance", "15", false),
+      ("15", "6", false),
+    ] {
+      let fixture = SystemFixture::new();
+      fixture.cpu_telemetry(&[0]);
+      let epb = "/sys/devices/system/cpu/cpu0/power/energy_perf_bias";
+      fixture.write(epb, "5");
+      let mut cpu = Cpu::all().unwrap().remove(0);
+      let _managed = fs::manage_settings();
+      fs::begin_settings_iteration();
+      fixture.write_result(epb, Ok(observed));
+
+      assert_eq!(
+        cpu.set_epb(requested).is_ok(),
+        accepted,
+        "{requested} read back as {observed}"
+      );
+      let expected = if accepted { observed } else { "5" };
+      assert_eq!(cpu.epb.as_deref(), Some(expected));
+      let verification = if accepted { "translated" } else { "mismatch" };
+      assert_eq!(fs::applied_settings()[0].verification(), verification);
+
+      fixture.clear_io(epb);
+      fs::begin_settings_iteration();
+      assert!(fs::restore_unmanaged_settings().is_empty());
+      assert_eq!(fs::read(epb).unwrap().as_deref(), Some("5"));
+    }
   }
 
   #[test]

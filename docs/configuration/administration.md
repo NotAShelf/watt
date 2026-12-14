@@ -216,10 +216,11 @@ listed control may still be unwritable, or reject a value.
 
 Setting verification is `verified` for an exact readback, `clamped` when the
 kernel adjusted a frequency bound, `translated` when Intel P-State reported a
-named EPP for a numeric write, `mismatch` for a different value and `unverified`
-when the control cannot be read back. DMA latency requests and `hdparm` settings
-are not listed. When no readback is available, both applied-setting methods
-return an empty string for the observed value.
+named EPP for a numeric write or the kernel reported the number for a named EPB,
+`mismatch` for a different value and `unverified` when the control cannot be
+read back. DMA latency requests and `hdparm` settings are not listed. When no
+readback is available, both applied-setting methods return an empty string for
+the observed value.
 
 `GetAppliedSettingDetails` adds `cpus` (`au`) to CPU policy and per-CPU
 settings. For a policy control it lists every logical CPU in the policy,

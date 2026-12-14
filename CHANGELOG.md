@@ -155,6 +155,10 @@ warnings.
   discovery keeps the devices that were found and their restoration records, and
   recovers when the device returns. Removed devices are retired without restore
   errors, and devices are tracked through alias renames.
+- `cpu.energy-perf-bias` names such as `power` no longer fail with
+  `did not retain 'power'; observed '15'`. The kernel always reads EPB back as a
+  number, so a name's own number is now accepted and reported as `translated`
+  ([#141](https://github.com/notashelf/watt/issues/141)).
 - `gpu.panel-power-savings` now works correctly.
 - CPU hotplug triggers a rescan, so new CPUs and policies receive the current
   settings.
