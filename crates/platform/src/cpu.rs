@@ -533,7 +533,10 @@ impl Cpu {
     let epp = numeric.as_deref().unwrap_or(epp);
     let path = self.cpufreq_path("energy_performance_preference");
 
-    let observed = self.write_epp(&path, epp).with_context(|| {
+    let observed = Self::write_preference(&path, epp, "CPU EPP", |observed| {
+      self.accepts_epp_translation(epp, observed)
+    })
+    .with_context(|| {
       format!(
         "this probably means that {self} doesn't exist or doesn't support \
          changing EPP"
@@ -547,26 +550,32 @@ impl Cpu {
     Ok(())
   }
 
-  fn write_epp(&self, path: &Path, epp: &str) -> misstep::Result<String> {
-    let current = fs::read(path)?.context("CPU EPP control is unavailable")?;
-    if current == epp {
+  fn write_preference(
+    path: &Path,
+    requested: &str,
+    label: &str,
+    accepts_translation: impl FnOnce(&str) -> bool,
+  ) -> misstep::Result<String> {
+    let current = fs::read(path)?
+      .with_context(|| format!("{label} control is unavailable"))?;
+    if current == requested {
       fs::keep_setting(path, &current);
       return Ok(current);
     }
 
-    fs::write(path, epp)?;
-    let observed =
-      fs::read(path)?.context("CPU EPP disappeared after it was written")?;
-    if observed == epp {
+    fs::write(path, requested)?;
+    let observed = fs::read(path)?
+      .with_context(|| format!("{label} disappeared after it was written"))?;
+    if observed == requested {
       fs::observe(path, &observed);
       return Ok(observed);
     }
-    if self.accepts_epp_translation(epp, &observed) {
+    if accepts_translation(&observed) {
       fs::observe_translation(path, &observed);
       return Ok(observed);
     }
     fs::observe(path, &observed);
-    bail!("CPU EPP did not retain '{epp}'; observed '{observed}'");
+    bail!("{label} did not retain '{requested}'; observed '{observed}'");
   }
 
   /// `intel_pstate` reports a preference name instead of the raw EPP only when
@@ -637,15 +646,23 @@ impl Cpu {
     let number = self.number;
     let path =
       format!("/sys/devices/system/cpu/cpu{number}/power/energy_perf_bias");
+    let path = Path::new(&path);
 
-    fs::write_verified(&path, epb, "CPU EPB").with_context(|| {
-      format!(
-        "this probably means that {self} doesn't exist or doesn't support \
-         changing EPB"
+    let observed = Self::write_preference(path, epb, "CPU EPB", |observed| {
+      // The kernel always reports a number and selects 6 or 7 for "normal"
+      // according to the CPU model.
+      matches!(
+        (epb, observed),
+        ("performance", "0")
+          | ("balance-performance", "4")
+          | ("normal", "6" | "7")
+          | ("balance-power", "8")
+          | ("power", "15")
       )
-    })?;
+    })
+    .with_context(|| format!("failed to set EPB for {self}"))?;
 
-    self.epb = Some(epb.to_owned());
+    self.epb = Some(observed);
 
     log::trace!("CPU {number} EPB set to {epb}", number = self.number);
 
@@ -1017,6 +1034,46 @@ vendor : second vendor",
     delta.apply(&mut cpu).unwrap();
     assert_eq!(stdfs::read_to_string(fixture.path(epb)).unwrap(), "0");
     assert_eq!(cpu.epb.as_deref(), Some("0"));
+  }
+
+  #[test]
+  fn epb_names_match_numeric_bias() {
+    for (requested, observed, accepted) in [
+      ("performance", "0", true),
+      ("balance-performance", "4", true),
+      ("normal", "6", true),
+      ("normal", "7", true),
+      ("balance-power", "8", true),
+      ("power", "15", true),
+      ("power", "3", false),
+      ("normal", "8", false),
+    ] {
+      let fixture = SystemFixture::new();
+      fixture.cpu_telemetry(&[0]);
+      let path = "/sys/devices/system/cpu/cpu0/power/energy_perf_bias";
+      fixture.write(path, "10");
+      let mut cpu = Cpu::all().unwrap().remove(0);
+      let _managed = fs::manage_settings();
+      fs::begin_settings_iteration();
+      fixture.write_result(path, Ok(observed));
+
+      assert_eq!(cpu.set_epb(requested).is_ok(), accepted);
+      let applied = fs::applied_settings().remove(0);
+      assert_eq!(applied.requested, requested);
+      assert_eq!(applied.observed.as_deref(), Some(observed));
+      if accepted {
+        assert_eq!(applied.verification(), "translated");
+        assert_eq!(cpu.epb.as_deref(), Some(observed));
+      } else {
+        assert_eq!(applied.verification(), "mismatch");
+        assert_eq!(cpu.epb.as_deref(), Some("10"));
+      }
+
+      fixture.clear_io(path);
+      fs::begin_settings_iteration();
+      assert!(fs::restore_unmanaged_settings().is_empty());
+      assert_eq!(fs::read(path).unwrap().as_deref(), Some("10"));
+    }
   }
 
   #[test]
