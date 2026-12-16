@@ -776,13 +776,16 @@ fn restore_setting(
 ) -> misstep::Result<()> {
   let current =
     read_raw(path).context("failed to read setting before restoration")?;
-  if !equivalent_value(&current, owned) {
+  if restore_token(path, normalize_value(&current))
+    != restore_token(path, owned)
+  {
     log::warn!(
       "not restoring '{}' because it changed outside Watt",
       path.display()
     );
     return Ok(());
   }
+  let original = restore_token(path, original);
 
   write_raw(path, original).context("failed to restore setting")?;
   with_managed_settings(|managed| {
@@ -793,12 +796,26 @@ fn restore_setting(
   });
   let observed = read_raw(path).context("failed to verify restored setting")?;
   let observed = normalize_value(&observed);
-  let restored = observed == original.trim();
+  let restored = restore_token(path, observed) == original.trim();
   observe(path, observed);
   if !restored {
     bail!("restored setting did not retain '{original}'");
   }
   Ok(())
+}
+
+fn restore_token<'a>(path: &Path, value: &'a str) -> &'a str {
+  // AMD dynamic EPP reports the effective preference, which can change
+  // without a write to the EPP control. Only the mode itself is writable.
+  if path
+    .file_name()
+    .is_some_and(|name| name == crate::cpu::EPP_ATTRIBUTE)
+    && crate::cpu::is_dynamic_epp_readback(value)
+  {
+    "dynamic"
+  } else {
+    value
+  }
 }
 
 fn normalize_value(value: &str) -> &str {
