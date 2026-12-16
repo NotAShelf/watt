@@ -474,6 +474,7 @@ fn globals_do_not_attribute_an_unrelated_same_named_file() {
   let path = fixture.path("/proc/sys/vm/dirty_bytes");
   let unrelated = fixture.path("/sys/devices/unrelated/dirty_bytes");
   fixture.write(&path, "0");
+  fixture.write("/proc/sys/vm/dirty_ratio", "0");
   fixture.write(&unrelated, "0");
   let _managed = fs::manage_settings();
   let rule: config::Rule =

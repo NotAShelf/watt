@@ -28,6 +28,13 @@ struct FileBehavior {
   read_error:             Option<io::ErrorKind>,
   read_error_after_write: Option<io::ErrorKind>,
   write_result:           Option<Result<String, io::ErrorKind>>,
+  reset_peer:             Option<PeerReset>,
+}
+
+#[derive(Clone)]
+struct PeerReset {
+  path:              PathBuf,
+  even_if_unchanged: bool,
 }
 
 thread_local! {
@@ -162,6 +169,26 @@ impl SystemFixture {
     });
   }
 
+  /// Emulates a sysctl write clearing the other member of a limit pair.
+  ///
+  /// # Panics
+  ///
+  /// Panics if a fixture path cannot be canonicalized.
+  pub fn reset_peer_on_write(
+    &self,
+    file: impl AsRef<Path>,
+    peer: impl AsRef<Path>,
+    even_if_unchanged: bool,
+  ) {
+    let path = fs::canonicalize(self.path(peer)).unwrap();
+    self.configure(file, |behavior| {
+      behavior.reset_peer = Some(PeerReset {
+        path,
+        even_if_unchanged,
+      });
+    });
+  }
+
   /// Clears configured I/O behavior and the write count for a fixture file.
   ///
   /// # Panics
@@ -271,18 +298,33 @@ pub(crate) fn write_raw(
 ) -> io::Result<()> {
   let path = path.as_ref();
   check_bound(path, value.as_ref())?;
-  let result = fs::canonicalize(path).ok().and_then(|path| {
-    FILE_BEHAVIORS.with_borrow_mut(|behaviors| {
-      let behavior = behaviors.entry(path).or_default();
-      behavior.writes += 1;
-      behavior.write_result.clone()
+  let (result, reset_peer) = fs::canonicalize(path)
+    .ok()
+    .map(|path| {
+      FILE_BEHAVIORS.with_borrow_mut(|behaviors| {
+        let behavior = behaviors.entry(path).or_default();
+        behavior.writes += 1;
+        (behavior.write_result.clone(), behavior.reset_peer.clone())
+      })
     })
-  });
-  match result {
-    Some(Ok(observed)) => fs::write(path, observed),
-    Some(Err(error)) => Err(error.into()),
-    None => fs::write(path, value),
+    .unwrap_or_default();
+  let value = match &result {
+    Some(Ok(observed)) => observed.as_bytes(),
+    Some(Err(error)) => return Err((*error).into()),
+    None => value.as_ref(),
+  };
+  let reset_peer = if let Some(peer) = reset_peer {
+    (peer.even_if_unchanged
+      || fs::read(path)?.trim_ascii() != value.trim_ascii())
+    .then_some(peer.path)
+  } else {
+    None
+  };
+  fs::write(path, value)?;
+  if let Some(peer) = reset_peer {
+    fs::write(peer, "0")?;
   }
+  Ok(())
 }
 
 fn check_bound(path: &Path, value: &[u8]) -> io::Result<()> {
