@@ -582,6 +582,21 @@ impl Cpu {
   /// the raw value equals that preference. The `balance_performance` value is
   /// model-specific, so it may stand for any value without a fixed name.
   fn accepts_epp_translation(&self, requested: &str, observed: &str) -> bool {
+    let driver = self
+      .policy
+      .as_ref()
+      .and_then(|policy| policy.driver.as_deref());
+    let intel = matches!(driver, Some("intel_pstate" | "intel_cpufreq"));
+    if requested == "default" && (intel || driver == Some("amd-pstate-epp")) {
+      // The driver selects the default; it reports the resulting EPP, not
+      // the write token.
+      return observed.parse::<u8>().is_ok()
+        || (matches!(
+          observed,
+          "performance" | "balance_performance" | "balance_power" | "power"
+        ) && self.available_epps.iter().any(|value| value == observed));
+    }
+
     let Ok(requested) = requested.parse::<u8>() else {
       return false;
     };
@@ -593,10 +608,7 @@ impl Cpu {
       _ => false,
     };
     matches
-      && self
-        .policy
-        .as_ref()
-        .is_some_and(|policy| policy.driver.as_deref() == Some("intel_pstate"))
+      && intel
       && self.available_epps.iter().any(|value| value == observed)
   }
 
@@ -611,7 +623,7 @@ impl Cpu {
       let supported = self.policy.as_ref().is_some_and(|policy| {
         matches!(
           policy.driver.as_deref(),
-          Some("intel_pstate" | "amd-pstate-epp")
+          Some("intel_pstate" | "intel_cpufreq" | "amd-pstate-epp")
         )
       });
       if u8::try_from(value).is_ok() && supported && self.epp.is_some() {
@@ -1186,6 +1198,46 @@ vendor : second vendor",
       let verification = if accepted { "translated" } else { "mismatch" };
       assert_eq!(fs::applied_settings()[0].verification(), verification);
       fixture.clear_io(&path);
+    }
+  }
+
+  #[test]
+  fn epp_default_reads_as_a_static_value() {
+    for (driver, observed, accepted) in [
+      ("intel_pstate", "balance_performance", true),
+      ("intel_cpufreq", "64", true),
+      ("amd-pstate-epp", "balance_power", true),
+      ("intel_pstate", "256", false),
+      ("acpi-cpufreq", "balance_power", false),
+    ] {
+      let fixture = SystemFixture::new();
+      let path = setup_single_cpu_epp(&fixture, driver);
+      fixture.write(&path, "power");
+      fixture.write(
+        path.with_file_name("energy_performance_available_preferences"),
+        "default performance balance_performance balance_power power",
+      );
+      let mut cpu = Cpu::all().unwrap().remove(0);
+      let _managed = fs::manage_settings();
+      fs::begin_settings_iteration();
+      fixture.write_result(&path, Ok(observed));
+
+      assert_eq!(
+        cpu.set_epp("default").is_ok(),
+        accepted,
+        "{driver}: {observed}"
+      );
+      let applied = fs::applied_settings().remove(0);
+      let verification = if accepted { "translated" } else { "mismatch" };
+      assert_eq!(applied.verification(), verification);
+      if accepted {
+        assert_eq!(cpu.epp.as_deref(), Some(observed));
+      }
+
+      fixture.clear_io(&path);
+      fs::begin_settings_iteration();
+      assert!(fs::restore_unmanaged_settings().is_empty());
+      assert_eq!(fs::read(path).unwrap().as_deref(), Some("power"));
     }
   }
 
