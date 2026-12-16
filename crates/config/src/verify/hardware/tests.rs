@@ -848,24 +848,35 @@ fn configured_global_controls_report_missing_or_unreadable_without_writes() {
     fixture.write(path, "10");
     fixture.fail_read(path, ErrorKind::PermissionDenied);
   }
+
+  fixture.write("/proc/sys/vm/dirty_background_ratio", "10");
   let config = rule_config(
     r"vm.dirty-ratio=20
 vm.dirty-background-ratio=10
 audio.timeout-seconds=1
 cpu.pstate-min-performance-percent=20",
   );
+
   let vm_diagnostics = config.verify_vm_hardware();
   assert_eq!(vm_diagnostics.len(), 2);
   assert!(vm_diagnostics.iter().any(|diagnostic| {
     diagnostic.field == "vm.dirty-ratio"
       && diagnostic.message.contains("unknown")
   }));
+
+  assert!(vm_diagnostics.iter().any(|diagnostic| {
+    diagnostic.field == "vm.dirty-background-ratio"
+      && diagnostic.message.contains("dirty_background_bytes")
+  }));
+
   let audio_diagnostics = config.verify_audio_hardware();
   assert_eq!(audio_diagnostics.len(), 1);
   assert!(audio_diagnostics[0].message.contains("unknown"));
+
   let cpu_diagnostics = config.verify_cpu_hardware(&[]);
   assert_eq!(cpu_diagnostics.len(), 1);
   assert!(cpu_diagnostics[0].message.contains("unknown"));
+
   for path in [vm, audio, pstate] {
     assert_eq!(fixture.write_count(path), 0);
     assert_eq!(fs::read_to_string(fixture.path(path)).unwrap(), "10");

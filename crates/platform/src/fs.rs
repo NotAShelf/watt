@@ -39,6 +39,10 @@ use crate::test_support::{
   read_raw,
   write_raw,
 };
+use crate::vm::{
+  DirtyLimit,
+  DirtyValue,
+};
 
 static SYSTEM_ROOT: OnceLock<Option<PathBuf>> = OnceLock::new();
 thread_local! {
@@ -221,11 +225,20 @@ impl AppliedSetting {
   }
 }
 
+#[derive(Clone, Debug)]
+struct ManagedDirtyLimit {
+  original:   DirtyValue,
+  owned:      DirtyValue,
+  applied:    AppliedSetting,
+  generation: u64,
+}
+
 #[derive(Default, Debug)]
 struct ManagedSettings {
   active:          bool,
   generation:      u64,
   settings:        BTreeMap<PathBuf, ManagedSetting>,
+  dirty_limits:    BTreeMap<DirtyLimit, ManagedDirtyLimit>,
   scan_protection: BTreeMap<&'static str, BTreeSet<PathBuf>>,
 }
 
@@ -498,12 +511,7 @@ pub fn write(input: impl AsRef<Path>, value: &str) -> misstep::Result<()> {
       format!("failed to read original value of '{}'", path.display())
     })?;
 
-  write_raw(&path, value).with_context(|| {
-    format!(
-      "failed to write '{value}' to '{path}'",
-      path = path.display(),
-    )
-  })?;
+  write_untracked(&path, value)?;
 
   if track {
     with_managed_settings(|settings| {
@@ -527,6 +535,50 @@ pub fn write(input: impl AsRef<Path>, value: &str) -> misstep::Result<()> {
   }
 
   Ok(())
+}
+
+pub(crate) fn write_untracked(path: &Path, value: &str) -> misstep::Result<()> {
+  write_raw(path, value).with_context(|| {
+    format!(
+      "failed to write '{value}' to '{path}'",
+      path = path.display(),
+    )
+  })?;
+  Ok(())
+}
+
+pub(crate) fn write_dirty_limit(
+  limit: DirtyLimit,
+  requested: DirtyValue,
+) -> misstep::Result<()> {
+  let current = limit.read()?;
+  let mut owned = current;
+  let result = limit.set(requested, &mut owned);
+  if result.is_ok() || current != owned {
+    with_managed_settings(|managed| {
+      if !managed.active {
+        return;
+      }
+
+      let original = managed
+        .dirty_limits
+        .get(&limit)
+        .map_or(current, |entry| entry.original);
+      managed.dirty_limits.insert(limit, ManagedDirtyLimit {
+        original,
+        owned,
+        applied: AppliedSetting {
+          path:          path(limit.control(requested)),
+          requested:     requested.number().to_string(),
+          observed:      result.is_ok().then(|| owned.number().to_string()),
+          rule:          writing_rule(),
+          readback_kind: ReadbackKind::Ordinary,
+        },
+        generation: managed.generation,
+      });
+    });
+  }
+  result
 }
 
 pub(crate) fn write_verified(
@@ -617,7 +669,7 @@ pub fn keep_setting(input: impl AsRef<Path>, observed: impl Into<String>) {
 #[must_use]
 pub fn applied_settings() -> Vec<AppliedSetting> {
   with_managed_settings(|settings| {
-    settings
+    let mut applied: Vec<_> = settings
       .settings
       .iter()
       .map(|(path, setting)| {
@@ -629,14 +681,28 @@ pub fn applied_settings() -> Vec<AppliedSetting> {
           readback_kind: setting.readback_kind,
         }
       })
-      .collect()
+      .chain(
+        settings
+          .dirty_limits
+          .values()
+          .map(|entry| entry.applied.clone()),
+      )
+      .collect();
+    applied.sort_unstable_by(|left, right| left.path.cmp(&right.path));
+    applied
   })
 }
 
 /// Whether Watt owns a previously applied setting at this path.
 pub fn is_managed(input: impl AsRef<Path>) -> bool {
   let path = path(input);
-  with_managed_settings(|settings| settings.settings.contains_key(&path))
+  with_managed_settings(|settings| {
+    settings.settings.contains_key(&path)
+      || settings
+        .dirty_limits
+        .values()
+        .any(|entry| entry.applied.path == path)
+  })
 }
 
 #[must_use]
@@ -654,7 +720,7 @@ pub fn begin_settings_iteration() {
 
 #[must_use]
 pub fn restore_unmanaged_settings() -> Vec<RestoreFailure> {
-  restore_settings(|setting, generation| setting.generation < generation)
+  restore_settings(|applied, current| applied < current)
 }
 
 pub fn retire_settings_under(input: impl AsRef<Path>) {
@@ -663,6 +729,9 @@ pub fn retire_settings_under(input: impl AsRef<Path>) {
     settings
       .settings
       .retain(|setting, _| !setting.starts_with(&path));
+    settings
+      .dirty_limits
+      .retain(|_, entry| !entry.applied.path.starts_with(&path));
   });
 }
 
@@ -695,57 +764,112 @@ fn with_managed_settings<T>(
   }
 }
 
+enum RestoreTarget {
+  File {
+    path:     PathBuf,
+    original: String,
+    owned:    String,
+  },
+  DirtyLimit(DirtyLimit, ManagedDirtyLimit),
+}
+
+impl RestoreTarget {
+  fn sort_key(&self) -> (bool, &Path) {
+    match self {
+      Self::File {
+        path,
+        original,
+        owned,
+      } => (!restoration_expands_bounds(path, original, owned), path),
+      Self::DirtyLimit(_, entry) => (true, &entry.applied.path),
+    }
+  }
+
+  fn restore(self) -> Option<RestoreFailure> {
+    let (path, result) = match self {
+      Self::File {
+        path,
+        original,
+        owned,
+      } => {
+        let result = restore_setting(&path, &original, &owned);
+        if result.is_ok() {
+          with_managed_settings(|managed| managed.settings.remove(&path));
+        }
+        (path, result)
+      },
+      Self::DirtyLimit(limit, mut entry) => {
+        let result = restore_dirty_limit(limit, &mut entry);
+        (entry.applied.path, result)
+      },
+    };
+    result.err().map(|error| {
+      RestoreFailure {
+        path,
+        message: format!("{error}"),
+      }
+    })
+  }
+}
+
 fn restore_settings(
-  should_restore: impl Fn(&ManagedSetting, u64) -> bool,
+  should_restore: impl Fn(u64, u64) -> bool,
 ) -> Vec<RestoreFailure> {
-  let mut settings = with_managed_settings(|managed| {
+  let mut targets: Vec<_> = with_managed_settings(|managed| {
     let generation = managed.generation;
-    managed
+    let files = managed
       .settings
       .iter()
-      .filter(|(_, setting)| should_restore(setting, generation))
+      .filter(|(_, setting)| should_restore(setting.generation, generation))
       .map(|(path, setting)| {
-        (
-          path.clone(),
-          setting.original.clone(),
-          setting
+        RestoreTarget::File {
+          path:     path.clone(),
+          original: setting.original.clone(),
+          owned:    setting
             .observed
             .as_ref()
             .unwrap_or(&setting.last_written)
             .clone(),
-        )
-      })
-      .collect::<Vec<_>>()
+        }
+      });
+    let dirty_limits = managed
+      .dirty_limits
+      .iter()
+      .filter(|(_, entry)| should_restore(entry.generation, generation))
+      .map(|(&limit, entry)| RestoreTarget::DirtyLimit(limit, entry.clone()));
+    files.chain(dirty_limits).collect()
   });
-  settings.sort_by_key(|(path, original, owned)| {
-    !restoration_expands_bounds(path, original, owned)
-  });
-
-  let mut restored = Vec::new();
-  let failures = settings
+  targets
+    .sort_unstable_by(|left, right| left.sort_key().cmp(&right.sort_key()));
+  targets
     .into_iter()
-    .filter_map(|(path, original, owned)| {
-      match restore_setting(&path, &original, &owned) {
-        Ok(()) => {
-          restored.push(path);
-          None
-        },
-        Err(error) => {
-          Some(RestoreFailure {
-            path,
-            message: format!("{error}"),
-          })
-        },
-      }
-    })
-    .collect();
+    .filter_map(RestoreTarget::restore)
+    .collect()
+}
 
-  with_managed_settings(|managed| {
-    for path in restored {
-      managed.settings.remove(&path);
+fn restore_dirty_limit(
+  limit: DirtyLimit,
+  entry: &mut ManagedDirtyLimit,
+) -> misstep::Result<()> {
+  let current = limit.read()?;
+  if current != entry.owned {
+    log::warn!(
+      "not restoring '{}' because its dirty limit changed outside Watt",
+      entry.applied.path.display()
+    );
+  } else if let Err(error) = limit.set(entry.original, &mut entry.owned) {
+    if entry.owned != current {
+      entry.applied.rule = None;
+      entry.applied.observed = None;
+      with_managed_settings(|managed| {
+        managed.dirty_limits.insert(limit, entry.clone());
+      });
     }
-  });
-  failures
+    return Err(error);
+  }
+
+  with_managed_settings(|managed| managed.dirty_limits.remove(&limit));
+  Ok(())
 }
 
 fn restoration_expands_bounds(

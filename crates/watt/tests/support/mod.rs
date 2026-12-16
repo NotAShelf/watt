@@ -394,6 +394,7 @@ impl Harness {
     self.write("/sys/class/dmi/id/chassis_type", "3\n");
     self.write("/proc/loadavg", "0.00 0.00 0.00 1/1 1\n");
     self.write(DIRTY_RATIO, "60\n");
+    self.write("/proc/sys/vm/dirty_bytes", "0\n");
   }
 
   pub fn policy(&self, number: u32) {

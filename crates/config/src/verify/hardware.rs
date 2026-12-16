@@ -281,28 +281,42 @@ impl DaemonConfig {
   fn verify_vm_hardware(&self) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     for rule in self.enabled_rules() {
-      for (field, expression, control) in [
-        ("vm.dirty-bytes", &rule.vm.dirty_bytes, "dirty_bytes"),
+      for (field, expression, control, peer) in [
+        (
+          "vm.dirty-bytes",
+          &rule.vm.dirty_bytes,
+          "dirty_bytes",
+          "dirty_ratio",
+        ),
         (
           "vm.dirty-background-bytes",
           &rule.vm.dirty_background_bytes,
           "dirty_background_bytes",
+          "dirty_background_ratio",
         ),
-        ("vm.dirty-ratio", &rule.vm.dirty_ratio, "dirty_ratio"),
+        (
+          "vm.dirty-ratio",
+          &rule.vm.dirty_ratio,
+          "dirty_ratio",
+          "dirty_bytes",
+        ),
         (
           "vm.dirty-background-ratio",
           &rule.vm.dirty_background_ratio,
           "dirty_background_ratio",
+          "dirty_background_bytes",
         ),
       ] {
-        verify_control(
-          rule,
-          field,
-          "VM",
-          format!("/proc/sys/vm/{control}"),
-          expression.as_ref(),
-          &mut diagnostics,
-        );
+        if active_action(expression.as_ref()).is_none() {
+          continue;
+        }
+        if let Some(message) = [control, peer].into_iter().find_map(|name| {
+          let path = format!("/proc/sys/vm/{name}");
+          control_read_warning(&fs::read(&path))
+            .map(|message| format!("VM: {message} at {path}"))
+        }) {
+          diagnostics.push(Diagnostic::warning(rule, field, message));
+        }
       }
       verify_hugepage_controls(rule, &mut diagnostics);
     }
