@@ -37,6 +37,17 @@ pub mod policy;
 use frequency::Frequency;
 use policy::Policy;
 
+pub(crate) const EPP_ATTRIBUTE: &str = "energy_performance_preference";
+
+pub(crate) fn is_dynamic_epp_readback(value: &str) -> bool {
+  matches!(
+    value
+      .strip_prefix("dynamic(profile:")
+      .and_then(|profile| profile.strip_suffix(')')),
+    Some("performance" | "balance_performance" | "balance_power" | "power")
+  )
+}
+
 #[derive(Default, Debug, Clone, PartialEq)]
 struct CpuScanCache {
   policies: RefCell<HashMap<PathBuf, Arc<Policy>>>,
@@ -531,7 +542,7 @@ impl Cpu {
     self.validate_epp(epp)?;
     let numeric = epp.parse::<u8>().ok().map(|value| value.to_string());
     let epp = numeric.as_deref().unwrap_or(epp);
-    let path = self.cpufreq_path("energy_performance_preference");
+    let path = self.cpufreq_path(EPP_ATTRIBUTE);
 
     let observed = Self::write_preference(&path, epp, "CPU EPP", |observed| {
       self.accepts_epp_translation(epp, observed)
@@ -587,6 +598,9 @@ impl Cpu {
       .as_ref()
       .and_then(|policy| policy.driver.as_deref());
     let intel = matches!(driver, Some("intel_pstate" | "intel_cpufreq"));
+    if requested == "dynamic" && driver == Some("amd-pstate-epp") {
+      return is_dynamic_epp_readback(observed);
+    }
     if requested == "default" && (intel || driver == Some("amd-pstate-epp")) {
       // The driver selects the default; it reports the resulting EPP, not
       // the write token.
@@ -1238,6 +1252,60 @@ vendor : second vendor",
       fs::begin_settings_iteration();
       assert!(fs::restore_unmanaged_settings().is_empty());
       assert_eq!(fs::read(path).unwrap().as_deref(), Some("power"));
+    }
+  }
+
+  #[test]
+  fn dynamic_epp_tracks_mode() {
+    let fixture = SystemFixture::new();
+    let path = setup_single_cpu_epp(&fixture, "amd-pstate-epp");
+    fixture.write(
+      path.with_file_name("energy_performance_available_preferences"),
+      "performance balance_performance balance_power power dynamic",
+    );
+    let mut cpu = Cpu::all().unwrap().remove(0);
+    let _managed = fs::manage_settings();
+    fs::begin_settings_iteration();
+    fixture.write_result(&path, Ok("dynamic(profile:balance_performance)"));
+
+    cpu.set_epp("dynamic").unwrap();
+    let applied = fs::applied_settings().remove(0);
+    assert_eq!(applied.verification(), "translated");
+    assert_eq!(
+      cpu.epp.as_deref(),
+      Some("dynamic(profile:balance_performance)")
+    );
+
+    fixture.clear_io(&path);
+    fixture.write(&path, "dynamic(profile:power)");
+    fs::begin_settings_iteration();
+    assert!(fs::restore_unmanaged_settings().is_empty());
+    assert_eq!(
+      fs::read(path).unwrap().as_deref(),
+      Some("balance_performance")
+    );
+  }
+
+  #[test]
+  fn dynamic_epp_restore_checks_ownership() {
+    for externally_changed in [false, true] {
+      let fixture = SystemFixture::new();
+      let path = setup_single_cpu_epp(&fixture, "amd-pstate-epp");
+      fixture.write(&path, "dynamic(profile:performance)");
+      let mut cpu = Cpu::all().unwrap().remove(0);
+      let _managed = fs::manage_settings();
+      fs::begin_settings_iteration();
+      cpu.set_epp("power").unwrap();
+
+      let expected = if externally_changed {
+        fixture.write(&path, "performance");
+        "performance"
+      } else {
+        "dynamic"
+      };
+      fs::begin_settings_iteration();
+      assert!(fs::restore_unmanaged_settings().is_empty());
+      assert_eq!(fs::read(path).unwrap().as_deref(), Some(expected));
     }
   }
 
