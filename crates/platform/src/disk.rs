@@ -103,10 +103,15 @@ impl Disk {
   ///
   /// # Errors
   ///
-  /// Returns an error if the read-ahead control cannot be updated.
+  /// Returns an error if the read-ahead control cannot be updated or read.
   pub fn set_readahead_kib(&self, value: u64) -> misstep::Result<()> {
-    fs::write(self.path.join("queue/read_ahead_kb"), &value.to_string())
-      .with_context(|| format!("failed to set readahead for {self}"))
+    fs::write_observed(
+      self.path.join("queue/read_ahead_kb"),
+      &value.to_string(),
+      "disk read-ahead",
+    )
+    .with_context(|| format!("failed to set readahead for {self}"))?;
+    Ok(())
   }
 
   /// Sets this disk's Advanced Power Management level through `hdparm`.
@@ -351,10 +356,14 @@ mod tests {
     assert_eq!(disks.len(), 2);
     let _managed = fs::manage_settings();
     fs::begin_settings_iteration();
+    fixture.write_result(&readahead, Ok("192"));
     for disk in disks {
-      disk.set_readahead_kib(256).unwrap();
+      disk.set_readahead_kib(250).unwrap();
     }
-    assert_eq!(fs::applied_settings().len(), 1);
+    let settings = fs::applied_settings();
+    assert_eq!(settings.len(), 1);
+    assert_eq!(settings[0].observed.as_deref(), Some("192"));
+    fixture.clear_io(&readahead);
     fs::begin_settings_iteration();
     assert!(fs::restore_unmanaged_settings().is_empty());
     assert_eq!(stdfs::read_to_string(readahead).unwrap(), "128");
