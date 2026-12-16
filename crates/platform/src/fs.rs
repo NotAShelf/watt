@@ -540,16 +540,26 @@ pub(crate) fn write_verified(
     return Ok(());
   }
 
-  write(path, value)?;
-  let observed = read(path)?
-    .with_context(|| format!("{setting} disappeared after it was written"))?;
-  observe(path, &observed);
+  let observed = write_observed(path, value, setting)?;
 
   if observed != value {
     bail!("{setting} did not retain '{value}'; observed '{observed}'");
   }
 
   Ok(())
+}
+
+pub(crate) fn write_observed(
+  path: impl AsRef<Path>,
+  value: &str,
+  setting: &str,
+) -> misstep::Result<String> {
+  let path = path.as_ref();
+  write(path, value)?;
+  let observed = read(path)?
+    .with_context(|| format!("{setting} disappeared after it was written"))?;
+  observe(path, &observed);
+  Ok(observed)
 }
 
 pub fn observe(input: impl AsRef<Path>, observed: impl Into<String>) {

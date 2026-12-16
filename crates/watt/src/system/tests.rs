@@ -516,13 +516,13 @@ fn renamed_gpu_and_uncore_aliases_keep_restoration_ownership() {
     .unwrap()
     .set_panel_power_savings(2)
     .unwrap();
-  system
-    .uncores
-    .iter()
-    .next()
-    .unwrap()
-    .set_min_khz(1_000_000)
-    .unwrap();
+  let uncore_min = uncore.join("min_freq_khz");
+  let uncore_max = uncore.join("max_freq_khz");
+  fixture.write_result(&uncore_min, Ok("1000000"));
+  fixture.write_result(&uncore_max, Ok("2800000"));
+  let device = system.uncores.iter().next().unwrap();
+  device.set_min_khz(1_000_100).unwrap();
+  device.set_max_khz(2_850_000).unwrap();
 
   stdfs::rename(&gpu_alias, gpu_alias.with_file_name("card1")).unwrap();
   stdfs::rename(
@@ -532,15 +532,15 @@ fn renamed_gpu_and_uncore_aliases_keep_restoration_ownership() {
   .unwrap();
   system.scan_gpus().unwrap();
   system.scan_uncores().unwrap();
-  assert_eq!(fs::applied_settings().len(), 2);
+  assert_eq!(fs::applied_settings().len(), 3);
+  fixture.clear_io(&uncore_min);
+  fixture.clear_io(&uncore_max);
 
   fs::begin_settings_iteration();
   assert!(fs::restore_unmanaged_settings().is_empty());
   assert_eq!(stdfs::read_to_string(panel).unwrap(), "0");
-  assert_eq!(
-    stdfs::read_to_string(uncore.join("min_freq_khz")).unwrap(),
-    "800000"
-  );
+  assert_eq!(stdfs::read_to_string(uncore_min).unwrap(), "800000");
+  assert_eq!(stdfs::read_to_string(uncore_max).unwrap(), "3000000");
 }
 
 #[test]

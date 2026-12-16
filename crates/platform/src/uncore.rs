@@ -111,7 +111,7 @@ impl Uncore {
   /// # Errors
   ///
   /// Returns an error if `value` is below the initial minimum or the sysfs
-  /// control cannot be updated.
+  /// control cannot be updated or read.
   pub fn set_min_khz(&self, value: u64) -> misstep::Result<()> {
     if value < self.initial_min_khz {
       bail!(
@@ -120,10 +120,14 @@ impl Uncore {
         min = self.initial_min_khz,
       );
     }
-    fs::write(self.path.join("min_freq_khz"), &value.to_string())
-      .with_context(|| format!("failed to set minimum frequency for {self}"))?;
+    let observed = fs::write_observed(
+      self.path.join("min_freq_khz"),
+      &value.to_string(),
+      "uncore minimum frequency",
+    )
+    .with_context(|| format!("failed to set minimum frequency for {self}"))?;
 
-    log::trace!("{self} minimum frequency set to {value} kHz");
+    log::trace!("{self} minimum frequency set to {observed} kHz");
     Ok(())
   }
 
@@ -132,7 +136,7 @@ impl Uncore {
   /// # Errors
   ///
   /// Returns an error if `value` is above the initial maximum or the sysfs
-  /// control cannot be updated.
+  /// control cannot be updated or read.
   pub fn set_max_khz(&self, value: u64) -> misstep::Result<()> {
     if value > self.initial_max_khz {
       bail!(
@@ -141,10 +145,14 @@ impl Uncore {
         max = self.initial_max_khz,
       );
     }
-    fs::write(self.path.join("max_freq_khz"), &value.to_string())
-      .with_context(|| format!("failed to set maximum frequency for {self}"))?;
+    let observed = fs::write_observed(
+      self.path.join("max_freq_khz"),
+      &value.to_string(),
+      "uncore maximum frequency",
+    )
+    .with_context(|| format!("failed to set maximum frequency for {self}"))?;
 
-    log::trace!("{self} maximum frequency set to {value} kHz");
+    log::trace!("{self} maximum frequency set to {observed} kHz");
     Ok(())
   }
 }
