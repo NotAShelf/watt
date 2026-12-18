@@ -156,6 +156,9 @@ warnings.
   recovers when the device returns. Removed devices are retired without restore
   errors, and devices are tracked through alias renames.
 - `gpu.panel-power-savings` now works correctly.
+- Batteries the kernel scopes to a device, such as those of wireless mice and
+  keyboards, are treated as peripherals. Previously a discharging mouse whose
+  name gave no hint could make `?discharging` true while on AC.
 - CPU hotplug triggers a rescan, so new CPUs and policies receive the current
   settings.
 - Frequency bounds are validated as a pair and written in an order that never
