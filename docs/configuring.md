@@ -1,10 +1,11 @@
 # Configuring Watt
 
 Configure Watt with TOML rules. Each `[[rule]]` requires a unique `name` and
-`priority`. A rule can have an `if` condition and one or more action sections.
-Watt evaluates rules from highest to lowest priority. When several matching
-rules set the same option, the highest-priority value wins. Lower-priority rules
-fill settings that higher-priority rules leave unset.
+`priority`, with an optional `if` condition and one or more action sections.
+
+Watt evaluates matching rules from highest to lowest priority. The
+highest-priority value wins for each setting, and lower-priority rules only fill
+settings left unset.
 
 ## Configuration reference
 

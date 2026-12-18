@@ -2,61 +2,47 @@
 
 ## Support Matrix
 
-Watt selects CPU controls by the sysfs files present, not by the frequency
-driver's name. The exception is numeric EPP, which requires `intel_pstate` or
-`amd-pstate-epp`. The matrix lists what the test suite covers. Tests run against
-an emulated sysfs tree, so they show what Watt reads and writes, not how a
-particular kernel or firmware responds.
+Watt selects CPU controls by sysfs file presence rather than cpufreq driver
+name. Numeric EPP is the only exception and requires `intel_pstate` or
+`amd-pstate-epp`. The table lists controls exercised by the emulated-sysfs test
+suite, not kernel or firmware behavior.
 
 <!--markdownlint-disable MD013-->
 
-| Control                     | Interface                                                                      | Covered drivers or devices                       |
-| --------------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------ |
-| Governor                    | `cpufreq/policyN/scaling_governor`                                             | `intel_pstate`, `amd-pstate-epp`, `acpi-cpufreq` |
-| Frequency bounds            | `scaling_min_freq`, `scaling_max_freq`                                         | `intel_pstate`, `amd-pstate-epp`, `acpi-cpufreq` |
-| Legacy per-CPU cpufreq      | `cpuN/cpufreq` as a directory, not a policy link                               | `acpi-cpufreq`                                   |
-| EPP, named                  | `energy_performance_preference`                                                | `intel_pstate`, `amd-pstate-epp`                 |
-| EPP, numeric                | `energy_performance_preference`                                                | `intel_pstate`, `amd-pstate-epp`                 |
-| EPP, named readback         | `energy_performance_preference`                                                | `intel_pstate`                                   |
-| EPB                         | `cpuN/power/energy_perf_bias`                                                  | Any CPU, with or without cpufreq                 |
-| Boost, global               | `intel_pstate/no_turbo`, written inverted                                      | `intel_pstate`                                   |
-| Boost, global               | `amd_pstate/cpufreq/boost`, `cpufreq/amd_pstate_enable_boost`, `cpufreq/boost` | Each listed file                                 |
-| Boost, per policy           | `cpufreq/policyN/boost`                                                        | `amd-pstate-epp`                                 |
-| Boost disabled outside Watt | Any boost control above                                                        | `intel_pstate/no_turbo`, `amd-pstate-epp` policy |
-| P-State limits              | `intel_pstate/min_perf_pct`, `intel_pstate/max_perf_pct`                       | `intel_pstate`                                   |
-| Uncore frequency            | `intel_uncore_frequency/*/min_freq_khz`, `max_freq_khz`                        | Intel uncore devices                             |
-| Platform profile            | `/sys/firmware/acpi/platform_profile`                                          | ACPI platform profile                            |
-| Charge thresholds           | `charge_control_start_threshold`, `charge_control_end_threshold`               | Standard `power_supply` API                      |
+| Control | Sysfs interface | Covered drivers or devices |
+| --- | --- | --- |
+| Governor | `cpufreq/policyN/scaling_governor` | `intel_pstate`, `amd-pstate-epp`, `acpi-cpufreq` |
+| Frequency bounds | `scaling_min_freq`, `scaling_max_freq` | `intel_pstate`, `amd-pstate-epp`, `acpi-cpufreq` |
+| Legacy per-CPU cpufreq | `cpuN/cpufreq` directory (not a policy symlink) | `acpi-cpufreq` |
+| EPP | `energy_performance_preference` (named and numeric) | `intel_pstate` (with named readback), `amd-pstate-epp` |
+| EPB | `cpuN/power/energy_perf_bias` | Any CPU, with or without cpufreq |
+| Global boost | `intel_pstate/no_turbo` (inverted), `amd_pstate/cpufreq/boost`, `cpufreq/amd_pstate_enable_boost`, `cpufreq/boost` | First file present, in order |
+| Per-policy boost | `cpufreq/policyN/boost` (or per-CPU cpufreq `boost` fallback) | `amd-pstate-epp` |
+| P-State limits | `intel_pstate/min_perf_pct`, `intel_pstate/max_perf_pct` | `intel_pstate` |
+| Uncore frequency | `intel_uncore_frequency/*/min_freq_khz`, `max_freq_khz` | Intel uncore devices |
+| Platform profile | `/sys/firmware/acpi/platform_profile` | ACPI platform profile |
+| Charge thresholds | `charge_control_start_threshold`, `charge_control_end_threshold` | Standard `power_supply` API |
 
 <!--markdownlint-enable MD013-->
 
-Watt uses the first global boost file present, in the order listed, and falls
-back to `boost` files under each detected CPU's cpufreq path.
+Detection of boost disabled outside Watt is tested on `intel_pstate/no_turbo`
+and `amd-pstate-epp` per-policy boost.
 
 ## Hardware Changes
 
-Watt rescans CPUs, power supplies, disks, USB devices, GPUs and uncore devices
-on every polling cycle. Rules apply to devices that appear, such as CPUs brought
-online or a newly connected USB device, from the next cycle on.
-`CapabilitiesChanged` is emitted when the reported capabilities change.
+Each polling cycle rescans CPUs, power supplies, disks, USB devices, GPUs and
+uncore devices. New devices are managed starting on the next cycle, and Watt
+emits `CapabilitiesChanged` when reported capabilities change.
 
-Watt tracks the settings it changed by their resolved sysfs path, not by the
-device name, so a device that reappears under another alias, such as `card1`
-instead of `card0`, keeps its restoration state.
+Watt tracks saved originals by resolved sysfs path rather than device name, so a
+device reappearing under a new alias (`card1` instead of `card0`) retains its
+restoration state. A cpufreq policy remains owned while its directory and at
+least one member CPU exist; a multi-alias device remains owned while any alias
+exists.
 
-- **Device removed.** When a scan detects that a device's sysfs directory is
-  gone, Watt forgets the original values it recorded for that device. Nothing is
-  restored and no restoration failure is reported. Shutdown attempts to restore
-  the settings that remain under Watt's control.
-- **Device reappears.** A device that returns after its directory disappeared is
-  treated as new. Its current value becomes the original that Watt restores
-  later.
-- **Scan fails for a device that still exists.** If a device cannot be read, for
-  example because of a permission error, Watt reports the scan error and keeps
-  the recorded originals. During polling it neither applies nor restores
-  settings for that device until a later scan succeeds or the device is removed.
-- **Policy membership changes.** A cpufreq policy setting stays owned while at
-  least one CPU of the policy is still present. When every member CPU or the
-  policy directory disappears, the policy is treated as removed. A device
-  reached through several aliases, such as a Radeon card listed under two DRM
-  names, stays owned while any alias remains.
+When a device's sysfs directory disappears, Watt discards its saved originals
+without reporting a restoration error and skips it on shutdown. If the device
+returns later, it is treated as new and its current values become the originals.
+When a scan fails for an existing device (such as on a permission error), Watt
+reports the scan error, keeps the saved originals, and neither applies nor
+restores settings for it until a scan succeeds or the device disappears.
