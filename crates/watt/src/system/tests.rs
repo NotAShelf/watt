@@ -780,6 +780,141 @@ async fn reload_restores_a_cpu_control_removed_from_the_rules() {
   assert_eq!(fs::applied_settings(), Vec::<fs::AppliedSetting>::new());
 }
 
+#[tokio::test]
+async fn cpu_hotplug_preserves_selection_and_restores_online_state() {
+  let fixture = SystemFixture::new();
+  let policy = fixture.policy(0, &[0, 1], "acpi-cpufreq");
+  let sibling_online = "/sys/devices/system/cpu/cpu0/online";
+  let online = "/sys/devices/system/cpu/cpu1/online";
+  let latency = "/sys/devices/system/cpu/cpu1/power/pm_qos_resume_latency_us";
+  fixture.write(sibling_online, "1");
+  fixture.write(online, "1");
+  fixture.write(latency, "0");
+  fixture.cpu_telemetry(&[0, 1]);
+  // Reject offlining until Watt has restored the selected CPU's latency.
+  fixture.enforce_bounds(latency, online);
+
+  let path = fixture.path("config.toml");
+  let managed = fs::manage_settings();
+  let mut active = config::DaemonConfig::load_from(None).unwrap();
+  let state = RwLock::new(DaemonState::new(String::new(), &[]));
+  let mut polling = PollingState::new();
+  let (applied_rules, _receiver) = watch::channel(Vec::new());
+
+  for (action, expected_online, expected_latency) in [
+    ("cpu.pm-qos-resume-latency-us = 1", "1", "1"),
+    ("cpu.online = false", "0", "0"),
+    ("", "1", "0"),
+    ("cpu.online = false", "0", "0"),
+  ] {
+    fixture.write(
+      &path,
+      format!(
+        r#"
+[[rule]]
+name = "selected"
+priority = 2
+cpu.for = [1]
+{action}
+
+[[rule]]
+name = "tune"
+priority = 1
+cpu.governor = "performance"
+"#
+      ),
+    );
+    reload_daemon_config(Some(&path), &mut active, &state)
+      .await
+      .unwrap();
+    polling.poll(&active, &state, &applied_rules).await;
+    assert_eq!(fs::read(online).unwrap().as_deref(), Some(expected_online));
+    assert_eq!(
+      fs::read(latency).unwrap().as_deref(),
+      Some(expected_latency)
+    );
+    assert_eq!(
+      fs::read(policy.join("scaling_governor"))
+        .unwrap()
+        .as_deref(),
+      Some("performance")
+    );
+
+    if expected_online == "0" {
+      fixture.cpu_telemetry(&[0]);
+      polling.poll(&active, &state, &applied_rules).await;
+      assert!(
+        polling
+          .system
+          .cpus
+          .iter()
+          .any(|cpu| cpu.number == 1 && cpu.is_offline)
+      );
+      assert_eq!(fs::read(sibling_online).unwrap().as_deref(), Some("1"));
+      assert!(
+        !polling
+          .runtime_failures
+          .errors
+          .keys()
+          .any(|key| key.starts_with("CPU"))
+      );
+    } else {
+      fixture.cpu_telemetry(&[0, 1]);
+    }
+  }
+
+  drop(managed);
+  assert_eq!(fs::read(online).unwrap().as_deref(), Some("1"));
+  assert_eq!(fixture.write_count(online), 4);
+}
+
+#[tokio::test]
+async fn cpu_hotplug_reports_a_kernel_rejection_and_can_retry() {
+  let fixture = SystemFixture::new();
+  fixture.policy(0, &[0, 1], "acpi-cpufreq");
+  fixture.cpu_telemetry(&[0]);
+  let online = "/sys/devices/system/cpu/cpu1/online";
+  fixture.write(online, "0");
+  fixture.write_result(online, Err(ErrorKind::PermissionDenied));
+
+  let active = toml::from_str(
+    r#"
+[[rule]]
+name = "bring-back"
+priority = 1
+cpu.for = [1]
+cpu.online = true
+"#,
+  )
+  .unwrap();
+  let state = RwLock::new(DaemonState::new(String::new(), &[]));
+  let (applied_rules, _receiver) = watch::channel(Vec::new());
+  let managed = fs::manage_settings();
+  let mut polling = PollingState::new();
+  polling.poll(&active, &state, &applied_rules).await;
+  let errors = &polling.runtime_failures.errors;
+  assert!(
+    errors.keys().any(|key| {
+      key.starts_with("CPU hotplug") && key.contains("failed to write")
+    }),
+    "{errors:?}"
+  );
+
+  fixture.clear_io(online);
+  polling.poll(&active, &state, &applied_rules).await;
+  assert_eq!(fs::read(online).unwrap().as_deref(), Some("1"));
+  assert!(
+    !polling
+      .runtime_failures
+      .errors
+      .keys()
+      .any(|key| key.starts_with("CPU hotplug"))
+  );
+
+  drop(managed);
+  assert_eq!(fs::read(online).unwrap().as_deref(), Some("0"));
+}
+
 #[cfg(feature = "metrics")]
 #[test]
 fn reload_rejects_metrics_listener_changes_without_replacing_rules() {

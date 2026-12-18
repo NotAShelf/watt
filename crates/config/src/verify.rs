@@ -138,6 +138,13 @@ impl DaemonConfig {
       verify_condition(rule, &mut diagnostics);
       verify_selections(rule, &mut diagnostics);
       expressions::verify_action_types(rule, &mut diagnostics);
+      if rule.cpu.online.is_some() && rule.cpu.for_.is_none() {
+        diagnostics.push(Diagnostic::error(
+          rule,
+          "cpu.online",
+          "requires an explicit cpu.for selector",
+        ));
+      }
       verify_vm_numbers(rule, &mut diagnostics);
       verify_vm_conflicts(rule, &mut diagnostics);
       verify_vm_modes(rule, &mut diagnostics);

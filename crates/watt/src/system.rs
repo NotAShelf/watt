@@ -186,7 +186,12 @@ impl RuntimeFailures {
     cpus.sort_by_key(|(cpu, _)| cpu.number);
     let mut policies = HashSet::new();
     for (cpu, delta) in cpus {
-      self.apply_cpu_settings(cpu, &delta.cpu_settings());
+      if !cpu_tuning_available(cpu, delta) {
+        continue;
+      }
+      let mut local = delta.cpu_settings();
+      local.online = None;
+      self.apply_cpu_settings(cpu, &local);
       let first_member = cpu
         .policy
         .as_ref()
@@ -203,6 +208,12 @@ impl RuntimeFailures {
     }
     self.attempt(format!("CPU application for {cpu}"), || {
       delta.apply(&mut cpu.clone())
+    });
+  }
+
+  fn apply_cpu_online(&mut self, cpu: &cpu::Cpu, setting: &fs::Setting<bool>) {
+    self.attempt(format!("CPU hotplug for {cpu}"), || {
+      setting.apply(|online| cpu.set_online(*online))
     });
   }
 
@@ -450,17 +461,16 @@ impl System {
   }
 
   fn scan_cpus(&mut self) -> misstep::Result<()> {
-    let previous_stats: HashMap<u32, cpu::CpuStat> = self
-      .cpus
-      .iter()
-      .map(|cpu| (cpu.number, cpu.stat.clone()))
-      .collect();
+    let previous = &self.cpus;
     let inventory = cpu::CpuInventory::scan()?;
     let cpus = inventory
       .devices
       .into_iter()
       .map(|mut cpu| {
-        cpu.previous_stat = previous_stats.get(&cpu.number).cloned();
+        cpu.previous_stat = previous
+          .get(&cpu)
+          .filter(|previous| !previous.is_offline && !cpu.is_offline)
+          .map(|previous| previous.stat.clone());
         Arc::from(cpu)
       })
       .collect::<HashSet<_>>();
@@ -489,11 +499,10 @@ impl System {
         fs::retire_settings_under(path);
       }
     }
-    for number in previous_stats.keys() {
+    for cpu in previous {
+      let number = cpu.number;
       let path = format!("/sys/devices/system/cpu/cpu{number}");
-      if !cpus.iter().any(|cpu| cpu.number == *number)
-        && fs::known_missing(&path)
-      {
+      if !cpus.contains(cpu) && fs::known_missing(&path) {
         fs::retire_settings_under(path);
       }
     }
@@ -594,22 +603,32 @@ impl System {
   }
 
   fn append_cpu_log(&mut self, at: Instant) {
-    if self.cpus.is_empty() {
+    let mut usage_sum = 0.0;
+    let mut online_count = 0u32;
+
+    for cpu in &self.cpus {
+      if !cpu.is_offline {
+        usage_sum += cpu.current_usage();
+        online_count += 1;
+      }
+    }
+
+    if online_count == 0 {
       return;
     }
+
     while self.cpu_log.len() >= HISTORY_SAMPLE_LIMIT {
       self.cpu_log.pop_front();
     }
+
     #[expect(
       clippy::cast_precision_loss,
-      reason = "CPU and sensor counts fit exactly in f64"
+      reason = "sensor count fits exactly in f64"
     )]
-    let (cpu_count, sensor_count) =
-      (self.cpus.len() as f64, self.cpu_temperatures.len() as f64);
+    let sensor_count = self.cpu_temperatures.len() as f64;
     self.cpu_log.push_back(CpuLog {
       at,
-      usage: self.cpus.iter().map(|cpu| cpu.current_usage()).sum::<f64>()
-        / cpu_count,
+      usage: usage_sum / f64::from(online_count),
       temperature: (!self.cpu_temperatures.is_empty())
         .then(|| self.cpu_temperatures.values().sum::<f64>() / sensor_count),
       load_average: self.load_average_1min,
@@ -1594,7 +1613,7 @@ fn evaluate_rules(
   for rule in rules.iter().rev() {
     let Some(Some(evaluated)) = failures.attempt(
       format!("rule '{}' (priority {})", rule.name, rule.priority),
-      || rule.evaluate(state),
+      || rule.evaluate_with_prior(state, Some(&actions)),
     ) else {
       continue;
     };
@@ -1687,6 +1706,17 @@ fn apply_aliased_deltas<D: Display, T>(
   }
 }
 
+fn cpu_tuning_available(cpu: &cpu::Cpu, delta: &cpu::Delta) -> bool {
+  if cpu.is_offline {
+    return false;
+  }
+
+  delta.online.as_ref().map_or_else(
+    || !fs::pending_cpu_offline(cpu.online_path()),
+    |online| online.value,
+  )
+}
+
 fn apply_actions(
   actions: config::EvaluatedRule,
   runtime_failures: &mut RuntimeFailures,
@@ -1707,10 +1737,29 @@ fn apply_actions(
     platform_profile: power_platform_profile,
   } = actions;
 
+  let mut hotplug_changes: Vec<_> = cpu_deltas
+    .iter()
+    .filter_map(|(cpu, delta)| Some((cpu, delta.online.as_ref()?)))
+    .collect();
+  hotplug_changes.sort_unstable_by_key(|(cpu, _)| cpu.number);
+
+  // Retain every managed hotplug decision before tuning, and bring CPUs online
+  // first so their controls are available during this cycle.
+  for &(cpu, setting) in &hotplug_changes {
+    fs::retain_setting(cpu.online_path());
+    if setting.value {
+      runtime_failures.apply_cpu_online(cpu, setting);
+    }
+  }
+
   runtime_failures.apply_cpu_deltas(&cpu_deltas);
   log::trace!("applying CPU deltas to {len} CPUs", len = cpu_deltas.len());
   runtime_failures.attempt("global CPU application", || {
-    cpu_global_delta.apply(cpu_deltas.keys().map(|arc| &**arc), dma_latency)
+    let tunable = cpu_deltas
+      .iter()
+      .filter(|(cpu, delta)| cpu_tuning_available(cpu, delta))
+      .map(|(cpu, _)| cpu.as_ref());
+    cpu_global_delta.apply(tunable, dma_latency)
   });
 
   apply_aliased_deltas(
@@ -1775,11 +1824,37 @@ fn apply_actions(
     });
   }
 
-  for failure in fs::restore_unmanaged_settings() {
+  let restore_failures = fs::restore_unmanaged_settings();
+  for failure in &restore_failures {
     runtime_failures.record(
       format!("setting restoration for {}", failure.path.display()),
       &misstep::report!("{}", failure.message),
     );
+  }
+
+  // Keep CPUs online if taking them down would prevent a restoration retry.
+  for (cpu, setting) in hotplug_changes {
+    if setting.value {
+      continue;
+    }
+
+    let path = fs::path(cpu.online_path());
+    let policy = cpu.policy.as_ref().map(|policy| policy.path.as_path());
+    let blocking_failure = restore_failures
+      .iter()
+      .find(|failure| failure.blocks_cpu_offline(&path, policy));
+
+    if let Some(failure) = blocking_failure {
+      runtime_failures.record(
+        format!("CPU hotplug for {cpu}"),
+        &misstep::report!(
+          "deferring CPU offlining: failed to restore {}",
+          failure.path.display()
+        ),
+      );
+    } else {
+      runtime_failures.apply_cpu_online(cpu, setting);
+    }
   }
 }
 

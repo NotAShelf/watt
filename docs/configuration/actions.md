@@ -11,11 +11,13 @@ Sections with a `*.for` selector (`cpu`, `power`, `uncore`, `disk`, `usb`,
 - `cpu.governor`: governor string
 - `cpu.energy-performance-preference`: EPP name or integer from `0` to `255`
 - `cpu.energy-perf-bias`: EPB string
-- `cpu.frequency-mhz-minimum`, `cpu.frequency-mhz-maximum`: positive scaling
-  bounds in MHz, rounded to the nearest kHz
+- `cpu.frequency-mhz-minimum`: positive minimum scaling frequency in MHz,
+  rounded to the nearest kHz
+- `cpu.frequency-mhz-maximum`: positive maximum scaling frequency in MHz,
+  rounded to the nearest kHz
 - `cpu.turbo`: global turbo/boost boolean
-- `cpu.pstate-min-performance-percent`, `cpu.pstate-max-performance-percent`:
-  Intel P-State percentages
+- `cpu.pstate-min-performance-percent`: Intel P-State minimum percentage
+- `cpu.pstate-max-performance-percent`: Intel P-State maximum percentage
 - `cpu.dma-latency-us`: global `/dev/cpu_dma_latency` request in microseconds,
   up to `2147483647`
 - `cpu.pm-qos-resume-latency-us`: per-CPU PM QoS resume latency in microseconds
@@ -49,8 +51,8 @@ and write failures are reported in daemon errors.
 ## Power Supply Actions
 
 - `power.for`: list of power supply names, such as `["BAT0"]`
-- `power.charge-threshold-start`, `power.charge-threshold-end`: charge
-  start/stop percentages
+- `power.charge-threshold-start`: charge start threshold percentage
+- `power.charge-threshold-end`: charge stop threshold percentage
 - `power.platform-profile`: global ACPI platform profile string
 
 Charge threshold support depends on hardware. Watt supports threshold paths used
@@ -61,15 +63,18 @@ by Lenovo, ASUS, Huawei, Framework and the standard `power_supply` API.
 Targets devices under `/sys/devices/system/cpu/intel_uncore_frequency`:
 
 - `uncore.for`: list of uncore device names
-- `uncore.frequency-khz-minimum`, `uncore.frequency-khz-maximum`: bounds in kHz
+- `uncore.frequency-khz-minimum`: minimum uncore frequency in kHz
+- `uncore.frequency-khz-maximum`: maximum uncore frequency in kHz
 
 ## VM Memory Actions
 
 Controls Linux virtual memory sysctls, not virtual machines. Dirty byte and
 dirty ratio pairs are mutually exclusive, matching kernel sysctl behavior:
 
-- `vm.dirty-bytes`, `vm.dirty-ratio`
-- `vm.dirty-background-bytes`, `vm.dirty-background-ratio`
+- `vm.dirty-bytes`: dirty page limit in bytes
+- `vm.dirty-ratio`: dirty page limit as a percentage of memory
+- `vm.dirty-background-bytes`: background writeback threshold in bytes
+- `vm.dirty-background-ratio`: background writeback threshold as a percentage
 - `vm.transparent-hugepages`: `"always"`, `"madvise"` or `"never"`
 - `vm.transparent-hugepage-defrag`: `"always"`, `"defer"`, `"defer+madvise"`,
   `"madvise"` or `"never"`
@@ -82,12 +87,14 @@ non-removable block devices.
 - `disk.for`: list of block device names, such as `["sda", "nvme0n1"]`
 - `disk.scheduler`: block I/O scheduler string
 - `disk.readahead-kib`: read-ahead size in KiB
-- `disk.apm`, `disk.spindown`: values passed to `hdparm -B` and `hdparm -S`
-  (requires `hdparm` and compatible drives; Watt only invokes `hdparm` when
-  these fields are configured)
+- `disk.apm`: value passed to `hdparm -B`
+- `disk.spindown`: value passed to `hdparm -S`
 - `disk.alpm`: global SATA ALPM policy for SCSI hosts (skips external or
   hotplug-capable AHCI ports to preserve hotplug removal detection, and writes
   each eligible control once even when multiple SCSI host aliases refer to it)
+
+`disk.apm` and `disk.spindown` require `hdparm` and compatible drives. Watt only
+invokes `hdparm` when one of those fields is configured.
 
 ## USB Actions
 

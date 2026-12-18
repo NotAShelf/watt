@@ -112,6 +112,12 @@ pub struct CpusDelta {
   #[serde(rename = "for", skip_serializing_if = "is_default")]
   pub for_: Option<Expression>,
 
+  /// Set the online state of explicitly selected logical CPUs.
+  ///
+  /// Type: `bool`. Requires `cpu.for`.
+  #[serde(skip_serializing_if = "is_default")]
+  pub online: Option<Expression>,
+
   /// Set the CPU governor.
   ///
   /// Type: `String`.
@@ -179,10 +185,36 @@ impl CpusDelta {
   /// Returns an error if `cpu.for` fails to evaluate to a list of valid CPU
   /// numbers, or if a setting fails to evaluate or yields an invalid value.
   pub fn eval(&self, state: &EvalState<'_, '_>) -> CpuEvalResult {
+    self.eval_with_prior(state, None)
+  }
+
+  fn eval_with_prior(
+    &self,
+    state: &EvalState<'_, '_>,
+    prior: Option<&CpuDeltas>,
+  ) -> CpuEvalResult {
     let cpus = self.selected_cpus(state)?;
     let mut deltas = HashMap::with_capacity(cpus.len());
     for cpu in cpus {
-      let delta = self.eval_cpu(&state.in_context(EvalContext::Cpu(&cpu)))?;
+      let scoped = state.in_context(EvalContext::Cpu(&cpu));
+      let online =
+        scoped.eval_setting(self.online.as_ref(), "cpu.online", eval_bool)?;
+
+      let prior_online = prior
+        .and_then(|deltas| deltas.get(&cpu))
+        .and_then(|delta| delta.online.clone());
+      let effective_online = fs::prefer(prior_online, &online);
+      let is_offlining = effective_online.is_some_and(|online| !online.value);
+
+      // An offline CPU has no tuning controls. An offlining CPU must not
+      // contribute tuning settings; a selected surviving sibling still can.
+      let mut delta = if cpu.is_offline || is_offlining {
+        cpu::Delta::default()
+      } else {
+        self.eval_cpu_tuning(&scoped)?
+      };
+      delta.online = online;
+
       Self::resolve_policy(&mut deltas, &cpu, &delta, state);
     }
     Ok((deltas, self.eval_global(state)?))
@@ -249,8 +281,12 @@ impl CpusDelta {
     Ok(number as u32)
   }
 
-  fn eval_cpu(&self, state: &EvalState<'_, '_>) -> misstep::Result<cpu::Delta> {
+  fn eval_cpu_tuning(
+    &self,
+    state: &EvalState<'_, '_>,
+  ) -> misstep::Result<cpu::Delta> {
     Ok(cpu::Delta {
+      online:                        None,
       governor:                      state.eval_setting(
         self.governor.as_ref(),
         "cpu.governor",
@@ -1077,7 +1113,9 @@ impl<'peripherals, 'context> EvalState<'peripherals, 'context> {
       EvalContext::Cpu(cpu) => supports(cpu),
       EvalContext::PowerSupply(_) => false,
       EvalContext::WidestPossible => {
-        !self.cpus.is_empty() && self.cpus.iter().all(|cpu| supports(cpu))
+        let mut online =
+          self.cpus.iter().filter(|cpu| !cpu.is_offline).peekable();
+        online.peek().is_some() && online.all(|cpu| supports(cpu))
       },
     }
   }
@@ -1327,6 +1365,7 @@ mod tests {
   fn test_rounding() {
     let cpu = Arc::new(cpu::Cpu {
       number:              0,
+      is_offline:          false,
       policy:              None,
       has_cpufreq:         true,
       frequency_control:   true,
@@ -1382,6 +1421,7 @@ mod tests {
   fn cpu_capabilities_require_support_across_the_scope() {
     let cpu = Arc::new(cpu::Cpu {
       number:              0,
+      is_offline:          false,
       policy:              None,
       has_cpufreq:         true,
       frequency_control:   true,

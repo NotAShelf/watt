@@ -173,6 +173,7 @@ struct ManagedSetting {
   readback_kind: ReadbackKind,
   generation:    u64,
   rule:          Option<RuleOrigin>,
+  cpu_policy:    Option<PathBuf>,
 }
 
 impl ManagedSetting {
@@ -284,6 +285,21 @@ fn retain_unavailable_settings(settings: &mut ManagedSettings) {
 pub struct RestoreFailure {
   pub path:    PathBuf,
   pub message: String,
+}
+
+impl RestoreFailure {
+  #[must_use]
+  pub fn blocks_cpu_offline(
+    &self,
+    online: &Path,
+    policy: Option<&Path>,
+  ) -> bool {
+    self.path != online
+      && (online
+        .parent()
+        .is_some_and(|root| self.path.starts_with(root))
+        || policy.is_some_and(|root| self.path.starts_with(root)))
+  }
 }
 
 pub struct SettingsGuard;
@@ -529,6 +545,7 @@ pub fn write(input: impl AsRef<Path>, value: &str) -> misstep::Result<()> {
           readback_kind: ReadbackKind::Ordinary,
           generation,
           rule,
+          cpu_policy: None,
         });
       }
     });
@@ -666,6 +683,41 @@ pub fn keep_setting(input: impl AsRef<Path>, observed: impl Into<String>) {
   });
 }
 
+/// Keeps an owned setting out of this iteration's unused-setting restore.
+pub fn retain_setting(input: impl AsRef<Path>) {
+  let path = path(input);
+  with_managed_settings(|settings| {
+    if let Some(setting) = settings.settings.get_mut(&path) {
+      setting.generation = settings.generation;
+    }
+  });
+}
+
+/// Records the policy that may become inaccessible when an owned CPU goes
+/// offline.
+pub(crate) fn remember_cpu_policy(online: impl AsRef<Path>, policy: &Path) {
+  let online = path(online);
+  with_managed_settings(|settings| {
+    if let Some(setting) = settings.settings.get_mut(&online)
+      && setting.original == "0"
+      && setting.cpu_policy.as_deref() != Some(policy)
+    {
+      setting.cpu_policy = Some(policy.to_owned());
+    }
+  });
+}
+
+/// Whether this iteration will return an unmanaged CPU to its offline baseline.
+#[must_use]
+pub fn pending_cpu_offline(online: impl AsRef<Path>) -> bool {
+  let online = path(online);
+  with_managed_settings(|settings| {
+    settings.settings.get(&online).is_some_and(|setting| {
+      setting.generation < settings.generation && setting.original == "0"
+    })
+  })
+}
+
 #[must_use]
 pub fn applied_settings() -> Vec<AppliedSetting> {
   with_managed_settings(|settings| {
@@ -766,36 +818,85 @@ fn with_managed_settings<T>(
 
 enum RestoreTarget {
   File {
-    path:     PathBuf,
-    original: String,
-    owned:    String,
+    path:       PathBuf,
+    original:   String,
+    owned:      String,
+    cpu_policy: Option<PathBuf>,
   },
   DirtyLimit(DirtyLimit, ManagedDirtyLimit),
 }
 
+/// Ordering for restoring managed settings.
+///
+/// CPUs are brought back online before their controls are restored, frequency
+/// bounds are expanded before dependent settings tighten, and CPUs are taken
+/// back offline only after their controls have been restored.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum RestoreOrder {
+  BringCpuOnline,
+  ExpandBounds,
+  Standard,
+  TakeCpuOffline,
+}
+
 impl RestoreTarget {
-  fn sort_key(&self) -> (bool, &Path) {
+  fn sort_key(&self) -> (RestoreOrder, &Path) {
     match self {
       Self::File {
         path,
         original,
         owned,
-      } => (!restoration_expands_bounds(path, original, owned), path),
-      Self::DirtyLimit(_, entry) => (true, &entry.applied.path),
+        ..
+      } => {
+        let order = if path.ends_with("online") {
+          match original.as_str() {
+            "1" => RestoreOrder::BringCpuOnline,
+            "0" => RestoreOrder::TakeCpuOffline,
+            _ => RestoreOrder::Standard,
+          }
+        } else if restoration_expands_bounds(path, original, owned) {
+          RestoreOrder::ExpandBounds
+        } else {
+          RestoreOrder::Standard
+        };
+
+        (order, path)
+      },
+      Self::DirtyLimit(_, entry) => {
+        (RestoreOrder::Standard, &entry.applied.path)
+      },
     }
   }
 
-  fn restore(self) -> Option<RestoreFailure> {
+  fn restore(self, failures: &[RestoreFailure]) -> Option<RestoreFailure> {
     let (path, result) = match self {
       Self::File {
         path,
         original,
         owned,
+        cpu_policy,
       } => {
+        let taking_offline = original == "0" && path.ends_with("online");
+        if taking_offline {
+          let blocker = failures.iter().find(|failure| {
+            failure.blocks_cpu_offline(&path, cpu_policy.as_deref())
+          });
+          if let Some(failure) = blocker {
+            return Some(RestoreFailure {
+              path,
+              message: format!(
+                "deferring CPU offlining: failed to restore {}",
+                failure.path.display()
+              ),
+            });
+          }
+        }
+
         let result = restore_setting(&path, &original, &owned);
         if result.is_ok() {
           with_managed_settings(|managed| managed.settings.remove(&path));
         }
+
         (path, result)
       },
       Self::DirtyLimit(limit, mut entry) => {
@@ -803,6 +904,7 @@ impl RestoreTarget {
         (entry.applied.path, result)
       },
     };
+
     result.err().map(|error| {
       RestoreFailure {
         path,
@@ -823,13 +925,14 @@ fn restore_settings(
       .filter(|(_, setting)| should_restore(setting.generation, generation))
       .map(|(path, setting)| {
         RestoreTarget::File {
-          path:     path.clone(),
-          original: setting.original.clone(),
-          owned:    setting
+          path:       path.clone(),
+          original:   setting.original.clone(),
+          owned:      setting
             .observed
             .as_ref()
             .unwrap_or(&setting.last_written)
             .clone(),
+          cpu_policy: setting.cpu_policy.clone(),
         }
       });
     let dirty_limits = managed
@@ -841,10 +944,13 @@ fn restore_settings(
   });
   targets
     .sort_unstable_by(|left, right| left.sort_key().cmp(&right.sort_key()));
-  targets
-    .into_iter()
-    .filter_map(RestoreTarget::restore)
-    .collect()
+  let mut failures = Vec::new();
+  for target in targets {
+    if let Some(failure) = target.restore(&failures) {
+      failures.push(failure);
+    }
+  }
+  failures
 }
 
 fn restore_dirty_limit(

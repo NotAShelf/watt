@@ -84,6 +84,7 @@ fn cpus(system: &System, result: &mut Vec<DeviceCapabilities>) {
     let name = format!("cpu{}", cpu.number);
     let root = PathBuf::from(format!("/sys/devices/system/cpu/{name}"));
     let mut capability = device("cpu", &name, &root, &[
+      ("online", "online"),
       ("epb", "power/energy_perf_bias"),
       ("pm-qos-resume-latency-us", "power/pm_qos_resume_latency_us"),
     ]);

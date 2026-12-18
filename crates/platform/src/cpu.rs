@@ -168,6 +168,9 @@ impl CpuStat {
 pub struct Cpu {
   pub number: u32,
 
+  /// Whether Linux has taken this logical CPU out of scheduling.
+  pub is_offline: bool,
+
   /// Shared cpufreq policy, when the CPU exposes frequency controls.
   pub policy: Option<Arc<Policy>>,
 
@@ -310,13 +313,23 @@ impl Cpu {
   fn scan(&mut self, cache: &CpuScanCache) -> misstep::Result<()> {
     log::debug!("scanning CPU {number}", number = self.number);
 
-    let Self { number, .. } = self;
+    let number = self.number;
 
     if !fs::exists(format!("/sys/devices/system/cpu/cpu{number}")) {
       bail!("{self} does not exist");
     }
 
-    self.policy = cache.policy(*number)?;
+    self.is_offline = match fs::read(self.online_path())?.as_deref() {
+      Some("0") => true,
+      Some("1") | None => false,
+      Some(value) => bail!("unexpected online state '{value}' for {self}"),
+    };
+    // Offline CPUs are still selectable, but have no /proc/stat entry.
+    if self.is_offline {
+      return Ok(());
+    }
+
+    self.policy = cache.policy(number)?;
     self.has_cpufreq = self.policy.is_some();
     self.frequency_control = [
       "scaling_min_freq",
@@ -342,8 +355,40 @@ impl Cpu {
 
     self.scan_stat(cache)?;
     self.scan_info(cache)?;
+    self.remember_online_policy();
 
     Ok(())
+  }
+
+  /// Returns the Linux hotplug control path, which may not exist.
+  #[must_use]
+  pub fn online_path(&self) -> PathBuf {
+    PathBuf::from(format!("/sys/devices/system/cpu/cpu{}/online", self.number))
+  }
+
+  /// Changes the logical CPU's online state and verifies the readback.
+  ///
+  /// # Errors
+  /// Returns an error if hotplug is unavailable or the kernel rejects the
+  /// change.
+  pub fn set_online(&self, online: bool) -> misstep::Result<()> {
+    let path = self.online_path();
+    if fs::known_missing(&path) {
+      bail!("hotplug control is unavailable for {self}");
+    }
+    let result = fs::write_verified(
+      path,
+      if online { "1" } else { "0" },
+      "CPU online state",
+    );
+    self.remember_online_policy();
+    result
+  }
+
+  fn remember_online_policy(&self) {
+    if let Some(policy) = &self.policy {
+      fs::remember_cpu_policy(self.online_path(), &policy.path);
+    }
   }
 
   pub(crate) fn cpufreq_path(&self, attribute: &str) -> PathBuf {
@@ -806,6 +851,7 @@ impl Cpu {
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub struct Delta {
+  pub online:                        Option<fs::Setting<bool>>,
   pub governor:                      Option<fs::Setting<String>>,
   pub energy_performance_preference: Option<fs::Setting<String>>,
   pub energy_perf_bias:              Option<fs::Setting<String>>,
@@ -815,6 +861,7 @@ pub struct Delta {
 }
 
 fs::impl_delta!(Delta {
+  online,
   governor,
   energy_performance_preference,
   energy_perf_bias,
@@ -836,6 +883,7 @@ impl Delta {
 
   pub fn cpu_settings(&self) -> Self {
     Self {
+      online: self.online.clone(),
       energy_perf_bias: self.energy_perf_bias.clone(),
       pm_qos_resume_latency_us: self.pm_qos_resume_latency_us.clone(),
       ..Self::default()
@@ -876,6 +924,10 @@ impl Delta {
       self.pm_qos_resume_latency_us.as_ref().map(|setting| {
         setting.apply(|latency| cpu.set_pm_qos_resume_latency_us(latency))
       }),
+      self
+        .online
+        .as_ref()
+        .map(|setting| setting.apply(|online| cpu.set_online(*online))),
     ])
   }
 }

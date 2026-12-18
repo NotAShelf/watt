@@ -14,6 +14,8 @@ can be put in the "Changed" section or, if it's just to remove code or
 functionality, under the "Removed" section.
 -->
 
+## Unreleased
+
 ## 2.0.0
 
 This release involves a grand architectural refactor that has been planned for
@@ -108,6 +110,12 @@ depth, please create an issue.
 - When built with `--features metrics`, the endpoint exports health and polling
   gauges such as `watt_healthy` and `watt_runtime_error_count`, and the
   `watt_evaluations_total` counter.
+
+- `cpu.online` brings logical CPUs online or takes them offline on systems that
+  expose CPU hotplug controls. It requires an explicit `cpu.for` selector. Watt
+  restores the original online state when the rule stops managing it or the
+  daemon shuts down cleanly. Affected tuning controls will be restored before
+  taking a CPU offline and defers offlining if that restoration fails.
 
 ### Changed
 

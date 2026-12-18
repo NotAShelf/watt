@@ -69,11 +69,14 @@ listen-addr = "::"
 port = 9790
 ```
 
-The endpoint exports gauges (`watt_healthy`, `watt_runtime_error_count`,
-`watt_poll_*`, `watt_evaluation_elapsed_seconds`, `watt_cpu_sample_count`,
-`watt_duration_metrics_available`, `watt_duration_metrics_omitted`) and a
-counter (`watt_evaluations_total`). Rule names, paths and error messages are
-never used as labels.
+The endpoint exports the following metrics:
+
+- Gauges: `watt_healthy`, `watt_runtime_error_count`, `watt_poll_*`,
+  `watt_evaluation_elapsed_seconds`, `watt_cpu_sample_count`,
+  `watt_duration_metrics_available`, `watt_duration_metrics_omitted`
+- Counter: `watt_evaluations_total`
+
+Rule names, paths and error messages are never used as labels.
 
 ## Verifying Configuration
 
@@ -117,19 +120,26 @@ These commands query or control the running daemon over the system D-Bus:
 - `watt config active`: prints rules matched on the latest poll in priority
   order. `--watch` streams snapshots separated by `--`; rapid changes may
   coalesce.
-- `watt config status`, `errors`, `rules`, `capabilities`, `settings`, `polling`
-  and `profile get`: print daemon state. `settings` shows which rule owns each
-  managed setting; `polling` explains the adaptive polling interval.
-- `watt config reload` and `watt config profile set PROFILE`: reload the
-  configuration file or select a power profile.
+- `watt config status`: prints profile, telemetry, error count and polling
+  interval.
+- `watt config errors`: prints current runtime errors.
+- `watt config rules`: prints loaded rules and their priorities.
+- `watt config capabilities`: prints discovered CPU and device capabilities.
+- `watt config settings`: prints managed settings and which rule owns each one.
+- `watt config polling`: prints the adaptive polling interval and sample
+  counts.
+- `watt config profile get`: prints the active power profile.
+- `watt config reload`: reloads the configuration file.
+- `watt config profile set PROFILE`: selects a power profile.
 - `watt config schema`: prints a JSON Schema for the current build
   (feature-gated fields such as `metrics` only appear when enabled).
 
-Pass `--json` to `status`, `errors`, `rules`, `capabilities`, `settings`,
-`polling`, `active` or `profile get` (for example `watt config --json settings`)
-to print one newline-terminated JSON record (`watt config --json active --watch`
-prints JSON Lines). Missing optional fields mean unavailable and key order is
-not stable. Mutations, `verify`, `show` and `schema` reject `--json`.
+Pass `--json` to any read-only query (`status`, `errors`, `rules`,
+`capabilities`, `settings`, `polling`, `active` or `profile get`) to emit one
+newline-terminated JSON record, for example `watt config --json settings`. With
+`active --watch`, it prints JSON Lines. Missing optional fields mean
+unavailable, and key order is not guaranteed. Mutations, `verify`, `show` and
+`schema` reject `--json`.
 
 Polkit governs `dev.notashelf.watt.reload`, `dev.notashelf.watt.set-profile` and
 `dev.notashelf.watt.hold-profile`. A client can always release its own hold;

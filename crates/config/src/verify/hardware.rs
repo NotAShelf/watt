@@ -343,6 +343,17 @@ impl DaemonConfig {
           ));
           continue;
         };
+        verify_control(
+          rule,
+          "cpu.online",
+          &format!("CPU {number}"),
+          cpu.online_path(),
+          rule.cpu.online.as_ref(),
+          &mut diagnostics,
+        );
+        if cpu.is_offline {
+          continue;
+        }
         verify_cpu_values(rule, cpu, &mut diagnostics);
         verify_cpu_frequencies(rule, cpu, &mut diagnostics);
         verify_control(

@@ -281,6 +281,7 @@ fn rule_expression_fields(
   [
     ("if", Some(&rule.condition), None),
     ("cpu.for", rule.cpu.for_.as_ref(), None),
+    ("cpu.online", rule.cpu.online.as_ref(), Some("boolean")),
     ("cpu.governor", rule.cpu.governor.as_ref(), Some("string")),
     (
       "cpu.energy-performance-preference",

@@ -334,6 +334,15 @@ fn loading_rejects_wrong_action_types_and_preserves_dynamic_values() {
 }
 
 #[test]
+fn cpu_online_requires_an_explicit_selector() {
+  let error = load_error("cpu.online = false");
+  assert!(
+    error.contains("requires an explicit cpu.for selector"),
+    "{error}"
+  );
+}
+
+#[test]
 fn loading_rejects_invalid_literal_frequencies() {
   for value in ["-1", "0", "nan", "inf", "'fast'", "true", "[]"] {
     let error = load_error(&format!("cpu.frequency-mhz-minimum={value}"));

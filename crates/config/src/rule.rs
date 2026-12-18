@@ -125,6 +125,19 @@ impl Rule {
     &self,
     state: &EvalState<'_, '_>,
   ) -> misstep::Result<Option<EvaluatedRule>> {
+    self.evaluate_with_prior(state, None)
+  }
+
+  /// Evaluates a rule with the hotplug decisions already made for this poll.
+  ///
+  /// # Errors
+  ///
+  /// Returns the same evaluation errors as [`Self::evaluate`].
+  pub fn evaluate_with_prior(
+    &self,
+    state: &EvalState<'_, '_>,
+    prior: Option<&EvaluatedRule>,
+  ) -> misstep::Result<Option<EvaluatedRule>> {
     let Some(condition) = self.condition.eval(state)? else {
       return Ok(None);
     };
@@ -145,7 +158,10 @@ impl Rule {
       ..*state
     };
 
-    let (cpu, cpu_global) = self.cpu.eval(state).context("CPU actions")?;
+    let (cpu, cpu_global) = self
+      .cpu
+      .eval_with_prior(state, prior.map(|prior| &prior.cpu))
+      .context("CPU actions")?;
     let uncore = self.uncore.eval(state).context("uncore actions")?;
     let vm = self.vm.eval(state).context("VM actions")?;
     let (disk, disk_global) = self.disk.eval(state).context("disk actions")?;
