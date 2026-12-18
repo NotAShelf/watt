@@ -322,6 +322,14 @@ impl PowerSupply {
         type_ = self.type_
       );
 
+      // peripheral batteries have a "Device" scope
+      if fs::read(self.path.join("scope"))
+        .with_context(|| format!("failed to read the scope of {self}"))?
+        .is_some_and(|scope| scope == "Device")
+      {
+        break 'is_from_peripheral true;
+      }
+
       if Self::peripheral_name(&name_lower) {
         break 'is_from_peripheral true;
       }
