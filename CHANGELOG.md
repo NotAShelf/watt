@@ -14,6 +14,15 @@ can be put in the "Changed" section or, if it's just to remove code or
 functionality, under the "Removed" section.
 -->
 
+## Unreleased
+
+### Changed
+
+- Watt applies a profile change immediately instead of waiting up to 30 seconds
+  for the next poll. This also applies when a hold changes the effective
+  profile. Watt polls again a second later to pick up the higher CPU frequency
+  ceiling if the new profile re-enabled turbo.
+
 ## 2.0.0
 
 This release involves a grand architectural refactor that has been planned for
