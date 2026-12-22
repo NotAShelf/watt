@@ -63,13 +63,30 @@ fn apply_default_rules(
   discharging: Option<f64>,
   temperature: f64,
 ) -> Applied {
+  apply_with_choices(
+    profile,
+    discharging,
+    temperature,
+    "low-power balanced performance",
+  )
+}
+
+fn apply_with_choices(
+  profile: PowerProfile,
+  discharging: Option<f64>,
+  temperature: f64,
+  choices: &str,
+) -> Applied {
   // An Intel laptop without intel_pstate, with ACPI platform profiles.
   let fixture = SystemFixture::new();
   fixture.write(
     "/sys/firmware/acpi/platform_profile_choices",
-    "low-power balanced performance\n",
+    format!("{choices}\n"),
   );
-  fixture.write("/sys/firmware/acpi/platform_profile", "balanced\n");
+  fixture.write(
+    "/sys/firmware/acpi/platform_profile",
+    format!("{}\n", choices.split_whitespace().next().unwrap()),
+  );
   let mut config = DaemonConfig::load_from(None).unwrap();
   config.rules.sort_by_key(|rule| rule.priority);
   let cpu = test_cpu();
@@ -176,6 +193,32 @@ fn protective_rules_outrank_the_performance_profile() {
     assert_eq!(hot.epp.as_deref(), Some("power"));
     assert_eq!(hot.frequency_maximum, Some(2000.0));
     assert_eq!(hot.platform_profile.as_deref(), Some("low-power"));
+  }
+}
+
+#[test]
+fn protection_without_low_power_never_selects_performance() {
+  for (choices, normal, protected) in [
+    (
+      "balanced performance",
+      Some("performance"),
+      Some("balanced"),
+    ),
+    ("performance", None, None),
+  ] {
+    let apply = |charge, temperature| {
+      apply_with_choices(
+        PowerProfile::Performance,
+        charge,
+        temperature,
+        choices,
+      )
+    };
+    assert_eq!(apply(None, COOL).platform_profile.as_deref(), normal);
+    for guarded in [apply(None, 90.0), apply(Some(0.2), COOL)] {
+      assert_eq!(guarded.platform_profile.as_deref(), protected);
+      assert_eq!(guarded.frequency_maximum, Some(2000.0));
+    }
   }
 }
 

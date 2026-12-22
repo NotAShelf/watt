@@ -19,7 +19,7 @@ cpu.energy-performance-preference = { if.is-energy-performance-preference-availa
 cpu.frequency-mhz-maximum         = { if = "?frequency-available", then = 2000 }
 cpu.governor                      = { if.is-governor-available = "powersave", then = "powersave" }
 cpu.turbo                         = { if = "?turbo-available", then = false }
-power.platform-profile            = { if.is-platform-profile-available = "low-power", then = "low-power" }
+power.platform-profile            = { first-available-platform-profile = [ "low-power", "balanced" ] }
 
 # Power profile chosen over D-Bus (desktop power menus, powerprofilesctl,
 # `watt config profile set`). "balanced" has no rule of its own: it leaves the
@@ -59,7 +59,7 @@ cpu.energy-performance-preference = { if.is-energy-performance-preference-availa
 cpu.frequency-mhz-maximum = { if = "?frequency-available", then = 2000 }
 cpu.governor              = { if.is-governor-available = "powersave", then = "powersave" }
 cpu.turbo                 = { if = "?turbo-available", then = false }
-power.platform-profile    = { if.is-platform-profile-available = "low-power", then = "low-power" }
+power.platform-profile    = { first-available-platform-profile = [ "low-power", "balanced" ] }
 
 [[rule]]
 if       = { is-equal = "performance", value = "$power-profile-preference" }
@@ -78,7 +78,14 @@ cpu.governor = { else = { if.is-governor-available = "performance", then = "perf
   { is-energy-performance-preference-available = "performance" },
 ], then = "powersave" }
 cpu.turbo = { if = "?turbo-available", then = true }
-power.platform-profile = { if.is-platform-profile-available = "performance", then = "performance" }
+# Only raise the firmware profile if protection can lower it again.
+power.platform-profile = { if.all = [
+  { is-platform-profile-available = "performance" },
+  { any = [
+    { is-platform-profile-available = "low-power" },
+    { is-platform-profile-available = "balanced" },
+  ] },
+], then = "performance" }
 
 [[rule]]
 if.all = [
