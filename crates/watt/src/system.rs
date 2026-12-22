@@ -44,6 +44,7 @@ use tokio::{
     },
   },
   sync::{
+    Notify,
     RwLock,
     broadcast,
     mpsc,
@@ -1243,6 +1244,7 @@ pub struct DaemonState {
   system:                System,
   rule_count:            usize,
   profile:               profile::ProfileState,
+  profile_changed:       Arc<Notify>,
   profile_state_path:    Option<PathBuf>,
   last_applied_rules:    Vec<String>,
   performance_degraded:  Option<String>,
@@ -1326,6 +1328,19 @@ impl DaemonState {
     self.profile.get_effective_profile()
   }
 
+  /// Keep a wakeup pending even if the change arrives during a poll.
+  fn change_profile<T>(
+    &mut self,
+    change: impl FnOnce(&mut profile::ProfileState) -> T,
+  ) -> T {
+    let before = self.active_profile();
+    let result = change(&mut self.profile);
+    if self.active_profile() != before {
+      self.profile_changed.notify_one();
+    }
+    result
+  }
+
   /// Sets the preferred profile and returns the cookies of the cleared holds.
   ///
   /// # Errors
@@ -1340,7 +1355,7 @@ impl DaemonState {
       profile::ProfileState::save_profile(path, profile)
         .context("failed to persist active profile")?;
     }
-    Ok(self.profile.set_preference(profile))
+    Ok(self.change_profile(|state| state.set_preference(profile)))
   }
 
   #[must_use]
@@ -1354,7 +1369,7 @@ impl DaemonState {
     reason: String,
     application_id: String,
   ) -> u32 {
-    self.profile.add_hold(profile, reason, application_id)
+    self.change_profile(|state| state.add_hold(profile, reason, application_id))
   }
 
   pub(crate) fn begin_profile_owner_check(
@@ -1371,9 +1386,9 @@ impl DaemonState {
     reason: String,
     application_id: String,
   ) -> Option<u32> {
-    self
-      .profile
-      .add_checked_hold(check, profile, reason, application_id)
+    self.change_profile(|state| {
+      state.add_checked_hold(check, profile, reason, application_id)
+    })
   }
 
   /// Releases a profile hold that is not owned by a D-Bus client.
@@ -1383,7 +1398,7 @@ impl DaemonState {
   /// Returns an error if `cookie` does not identify a hold or the hold belongs
   /// to a D-Bus client.
   pub fn release_profile_hold(&mut self, cookie: u32) -> misstep::Result<()> {
-    self.profile.release_hold(cookie)
+    self.change_profile(|state| state.release_hold(cookie))
   }
 
   /// Releases a profile hold. If `owner` is supplied, it must match the hold.
@@ -1397,15 +1412,15 @@ impl DaemonState {
     cookie: u32,
     owner: Option<&str>,
   ) -> Result<(), profile::ReleaseHoldError> {
-    self.profile.release_hold_for(cookie, owner)
+    self.change_profile(|state| state.release_hold_for(cookie, owner))
   }
 
   pub fn release_profile_owner(&mut self, owner: &str) -> Vec<u32> {
-    self.profile.release_owner(owner)
+    self.change_profile(|state| state.release_owner(owner))
   }
 
   pub fn release_bus_holds(&mut self) {
-    self.profile.release_bus_holds();
+    self.change_profile(profile::ProfileState::release_bus_holds);
   }
 
   #[must_use]
@@ -1901,12 +1916,18 @@ enum DaemonEvent {
   Shutdown,
   Reload(Option<oneshot::Sender<misstep::Result<()>>>),
   Poll,
+  ProfileChanged,
 }
+
+// Frequency limits are applied before turbo. When a profile enables turbo,
+// poll again soon to pick up the higher frequency ceiling.
+const PROFILE_FOLLOW_UP: Duration = Duration::from_secs(1);
 
 async fn next_daemon_event(
   shutdown: Pin<&mut impl Future<Output = misstep::Result<()>>>,
   reload: Pin<&mut impl Future<Output = misstep::Result<()>>>,
   reload_requests: &mut mpsc::Receiver<ReloadRequest>,
+  profile_changed: &Notify,
   delay: Duration,
 ) -> misstep::Result<DaemonEvent> {
   tokio::select! {
@@ -1923,6 +1944,7 @@ async fn next_daemon_event(
         DaemonEvent::Reload(Some(request.response))
       }))
     },
+    () = profile_changed.notified() => Ok(DaemonEvent::ProfileChanged),
     () = sleep(delay) => Ok(DaemonEvent::Poll),
   }
 }
@@ -2027,16 +2049,18 @@ async fn run_polling_loop(
   tokio::pin!(shutdown_signal);
   let mut reload_signal =
     unix_signal(SignalKind::hangup()).context("failed to listen for SIGHUP")?;
+  let profile_changed = Arc::clone(&state.read().await.profile_changed);
   let mut sleep_for = Duration::ZERO;
 
   loop {
     let reload_wait =
       async { reload_signal.recv().await.context("SIGHUP listener closed") };
     tokio::pin!(reload_wait);
-    let reload = match next_daemon_event(
+    let (reload, follow_up) = match next_daemon_event(
       shutdown_signal.as_mut(),
       reload_wait.as_mut(),
       &mut reload_rx,
+      &profile_changed,
       sleep_for,
     )
     .await?
@@ -2049,12 +2073,16 @@ async fn run_polling_loop(
         let result =
           reload_daemon_config(config_path.as_deref(), &mut config, &state)
             .await;
-        Some((result, response))
+        (Some((result, response)), false)
       },
-      DaemonEvent::Poll => None,
+      DaemonEvent::Poll => (None, false),
+      DaemonEvent::ProfileChanged => (None, true),
     };
 
     sleep_for = polling.poll(&config, &state, &applied_rules_tx).await;
+    if follow_up {
+      sleep_for = sleep_for.min(PROFILE_FOLLOW_UP);
+    }
     if let Some((result, response)) = reload {
       publish_reload_result(&reload_results_tx, result, response);
     }
