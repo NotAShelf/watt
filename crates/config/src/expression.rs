@@ -343,7 +343,11 @@ pub enum Expression {
     a:      Box<Self>,
     #[serde(rename = "is-equal")]
     b:      Box<Self>,
-    leeway: Box<Self>,
+    /// Numbers only: match when `value` is strictly within this distance of
+    /// `is-equal`. Without it, numbers must be equal exactly and strings
+    /// compare by content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    leeway: Option<Box<Self>>,
   },
 }
 
