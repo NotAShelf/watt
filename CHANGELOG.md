@@ -30,12 +30,20 @@ functionality, under the "Removed" section.
 - Configuration verification warns when `is-equal` compares
   `$power-profile-preference` with a string that is not a profile name.
 
+### Changed
+
+- A change to the effective profile (setting it, or adding or releasing a
+  hold) is applied at once instead of at the next poll, which could be up to
+  30 seconds away, and is followed by one more poll a second later. The first
+  poll writes frequency limits before turbo, so after turbo is re-enabled the
+  ceiling would otherwise stay at the non-turbo maximum until the next poll.
+
 ### Fixed
 
-- Profile property changes on `net.hadess.PowerProfiles` carry the new values
-  in `PropertiesChanged`, as power-profiles-daemon sends them, instead of only
-  invalidating the property. KDE's powerdevil reads only the changed values,
-  so it never saw a profile change it had not made itself.
+- Profile property changes on the power-profiles-daemon interface carry the
+  new values in `PropertiesChanged`, as power-profiles-daemon sends them,
+  instead of only invalidating the property. KDE's powerdevil reads only the
+  changed values, so it never saw a profile change it had not made itself.
 
 ## 2.0.0
 
