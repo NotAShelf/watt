@@ -57,3 +57,16 @@ pub fn with_cpu_state(
   };
   test(&state);
 }
+
+/// Run `test` on `state` with the preferred power profile set to `profile`.
+pub fn with_profile(
+  state: &EvalState<'_, '_>,
+  profile: PowerProfile,
+  test: impl FnOnce(&EvalState<'_, '_>),
+) {
+  test(&EvalState {
+    power_profile_preference: profile,
+    context: state.context.clone(),
+    ..*state
+  });
+}

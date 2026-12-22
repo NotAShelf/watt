@@ -12,6 +12,7 @@ use super::{
 use crate::{
   HISTORY_SAMPLE_LIMIT,
   MAX_POLL_INTERVAL_SECONDS,
+  PowerProfile,
   telemetry::parse_window,
 };
 
@@ -35,6 +36,7 @@ pub(super) fn verify_rule_expressions(
           .map(|error| (Severity::Error, error.to_string()))
       })
       .or_else(|| empty_collection_diagnostic(expression))
+      .or_else(|| profile_name_diagnostic(expression))
     {
       diagnostics.push(Diagnostic {
         severity,
@@ -76,6 +78,35 @@ fn visit_rule_expressions(
       }
     }
   }
+}
+
+/// A misspelling such as "powersaver" would silently disable the rule.
+fn profile_name_diagnostic(
+  expression: &Expression,
+) -> Option<(Severity, String)> {
+  let Expression::Equal { a, b, leeway: None } = expression else {
+    return None;
+  };
+  let ((Expression::PowerProfilePreference, other)
+  | (other, Expression::PowerProfilePreference)) = (a.as_ref(), b.as_ref())
+  else {
+    return None;
+  };
+  let constants::Constant::String(name) = constants::analyze(other).ok()?
+  else {
+    return None;
+  };
+  if name.parse::<PowerProfile>().is_ok() {
+    return None;
+  }
+  let names = PowerProfile::all().map(PowerProfile::as_str);
+  Some((
+    Severity::Warning,
+    format!(
+      "'{name}' is not a power profile ({}), so this never matches",
+      names.join(", ")
+    ),
+  ))
 }
 
 fn empty_collection_diagnostic(
@@ -145,9 +176,14 @@ fn operator_error(expression: &Expression) -> Option<String> {
     | MoreThan { a, b } => {
       operand_type_error([a.as_ref(), b.as_ref()], "number")
     },
-    Equal { a, b, leeway } => {
+    Equal {
+      a,
+      b,
+      leeway: Some(leeway),
+    } => {
       operand_type_error([a.as_ref(), b.as_ref(), leeway.as_ref()], "number")
     },
+    Equal { a, b, leeway: None } => equal_operands_error(a, b),
     And { a, b } | Or { a, b } => {
       operand_type_error([a.as_ref(), b.as_ref()], "boolean")
     },
@@ -175,6 +211,21 @@ fn operator_error(expression: &Expression) -> Option<String> {
     | FirstAvailableEnergyPerfBias { values }
     | FirstAvailablePlatformProfile { values } => {
       operand_type_error(values, "string")
+    },
+    _ => None,
+  }
+}
+
+/// `is-equal` without `leeway` takes two numbers or two strings.
+fn equal_operands_error(a: &Expression, b: &Expression) -> Option<String> {
+  match (expression_type(a), expression_type(b)) {
+    (Some(a), Some(b)) if a != b => {
+      Some(format!("is-equal operands differ in type: {a} and {b}"))
+    },
+    (Some(kind), _) | (_, Some(kind))
+      if kind != "number" && kind != "string" =>
+    {
+      Some(format!("expected number or string operand, got {kind}"))
     },
     _ => None,
   }
@@ -511,7 +562,8 @@ fn push_children<'a>(
     | And { a, b }
     | Or { a, b } => pending.extend([a.as_ref(), b.as_ref()]),
     Equal { a, b, leeway } => {
-      pending.extend([a.as_ref(), b.as_ref(), leeway.as_ref()]);
+      pending.extend([a.as_ref(), b.as_ref()]);
+      pending.extend(leeway.as_deref());
     },
     IfElse {
       condition,

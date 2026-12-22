@@ -14,6 +14,16 @@ can be put in the "Changed" section or, if it's just to remove code or
 functionality, under the "Removed" section.
 -->
 
+## Unreleased
+
+### Added
+
+- `is-equal` compares strings, and `leeway` is optional: without it numbers
+  must be equal exactly. Rules can now test `$power-profile-preference`, as in
+  `{ is-equal = "performance", value = "$power-profile-preference" }`.
+- Configuration verification warns when `is-equal` compares
+  `$power-profile-preference` with a string that is not a profile name.
+
 ## 2.0.0
 
 This release involves a grand architectural refactor that has been planned for
