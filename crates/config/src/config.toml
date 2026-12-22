@@ -19,6 +19,33 @@ cpu.energy-performance-preference = { if.is-energy-performance-preference-availa
 cpu.frequency-mhz-maximum         = { if = "?frequency-available", then = 2000 }
 cpu.governor                      = { if.is-governor-available = "powersave", then = "powersave" }
 cpu.turbo                         = { if = "?turbo-available", then = false }
+power.platform-profile            = { if.is-platform-profile-available = "low-power", then = "low-power" }
+
+# Power profile chosen over D-Bus (desktop power menus, powerprofilesctl,
+# `watt config profile set`). "balanced" has no rule of its own: it leaves the
+# automatic rules below in charge. Thermal protection still wins over both
+# profiles, and critical battery preservation over "performance". Rules merge
+# per setting, so those two also set every setting "performance" raises.
+[[rule]]
+if       = { is-equal = "power-saver", value = "$power-profile-preference" }
+name     = "power-saver-profile"
+priority = 95
+
+cpu.energy-perf-bias              = { if.is-energy-perf-bias-available = "power", then = "power" }
+cpu.energy-performance-preference = { if.is-energy-performance-preference-available = "power", then = "power" }
+# "powersave" only under an active-mode driver (intel_pstate, amd-pstate-epp),
+# where the EPP steers it. Elsewhere it is the generic governor that pins every
+# CPU at its minimum frequency, which power-profiles-daemon never does.
+cpu.governor = { else = { first-available-governor = [
+  "schedutil",
+  "ondemand",
+  "conservative",
+] }, if.all = [
+  { is-governor-available = "powersave" },
+  { is-energy-performance-preference-available = "power" },
+], then = "powersave" }
+cpu.turbo = { if = "?turbo-available", then = false }
+power.platform-profile = { if.is-platform-profile-available = "low-power", then = "low-power" }
 
 [[rule]]
 if.all   = [ "?discharging", { is-less-than = 0.3, value = "%power-supply-charge" } ]
@@ -27,9 +54,31 @@ priority = 90
 
 cpu.energy-perf-bias              = { if.is-energy-perf-bias-available = "power", then = "power" }
 cpu.energy-performance-preference = { if.is-energy-performance-preference-available = "power", then = "power" }
-cpu.governor                      = { if.is-governor-available = "powersave", then = "powersave" }
-cpu.turbo                         = { if = "?turbo-available", then = false }
-power.platform-profile            = { if.is-platform-profile-available = "low-power", then = "low-power" }
+# The same cap as discharging-battery-conservation, set here so the
+# performance profile, which lifts caps, cannot outrank it.
+cpu.frequency-mhz-maximum = { if = "?frequency-available", then = 2000 }
+cpu.governor              = { if.is-governor-available = "powersave", then = "powersave" }
+cpu.turbo                 = { if = "?turbo-available", then = false }
+power.platform-profile    = { if.is-platform-profile-available = "low-power", then = "low-power" }
+
+[[rule]]
+if       = { is-equal = "performance", value = "$power-profile-preference" }
+name     = "performance-profile"
+priority = 85
+
+cpu.energy-perf-bias = { if.all = [
+  { not.is-driver-loaded = "intel_pstate" },
+  { is-energy-perf-bias-available = "performance" },
+], then = "performance" }
+cpu.energy-performance-preference = { if.is-energy-performance-preference-available = "performance", then = "performance" }
+# Lift the frequency caps the battery and idle rules below would set.
+cpu.frequency-mhz-maximum = { if = "?frequency-available", then = "$cpu-frequency-maximum" }
+cpu.governor = { else = { if.is-governor-available = "performance", then = "performance" }, if.all = [
+  { is-driver-loaded = "intel_pstate" },
+  { is-energy-performance-preference-available = "performance" },
+], then = "powersave" }
+cpu.turbo = { if = "?turbo-available", then = true }
+power.platform-profile = { if.is-platform-profile-available = "performance", then = "performance" }
 
 [[rule]]
 if.all = [

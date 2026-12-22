@@ -27,6 +27,12 @@ functionality, under the "Removed" section.
 - `is-equal` compares strings, and `leeway` is optional: without it numbers
   must be equal exactly. Rules can now test `$power-profile-preference`, as in
   `{ is-equal = "performance", value = "$power-profile-preference" }`.
+- The built-in configuration acts on the chosen profile: `power-saver-profile`
+  and `performance-profile`. Thermal protection outranks both, and critical
+  battery preservation outranks `performance`. `power-saver-profile` selects
+  the `powersave` governor only under a driver with energy-performance
+  preferences; elsewhere it keeps a scaling governor, since `powersave` would
+  pin every CPU at its minimum frequency.
 - Configuration verification warns when `is-equal` compares
   `$power-profile-preference` with a string that is not a profile name.
 

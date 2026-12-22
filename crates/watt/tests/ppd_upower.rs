@@ -5,14 +5,17 @@
 
 mod support;
 
+use std::time::Duration;
+
 use futures_util::StreamExt as _;
 use support::{
   Dictionary,
+  EPP,
+  GOVERNOR,
   Harness,
   ServiceProxy,
   bounded,
   ppd,
-  rule,
   string,
   upower,
 };
@@ -23,8 +26,27 @@ async fn active_profile(proxy: &ServiceProxy) -> String {
 
 #[tokio::test]
 async fn upower_name_serves_the_same_profile_state() {
-  let mut daemon =
-    Harness::start(&rule("baseline", "cpu.governor = 'schedutil'")).await;
+  let mut daemon = Harness::start(
+    r#"
+[[rule]]
+name = "performance"
+priority = 20
+if = { is-equal = "performance", value = "$power-profile-preference" }
+cpu.governor = "performance"
+
+[[rule]]
+name = "power-saver"
+priority = 21
+if = { is-equal = "power-saver", value = "$power-profile-preference" }
+cpu.governor = "powersave"
+
+[[rule]]
+name = "baseline"
+priority = 0
+cpu.governor = "schedutil"
+"#,
+  )
+  .await;
   let connection = daemon.connection();
   let hadess = ppd(&connection);
   let upower = upower(&connection);
@@ -42,12 +64,13 @@ async fn upower_name_serves_the_same_profile_state() {
   }
 
   assert_eq!(active_profile(&upower).await, "balanced");
+  daemon.wait_file(GOVERNOR, "schedutil").await;
   let mut hadess_changes = hadess.property_changes().await;
   let mut upower_changes = upower.property_changes().await;
-  for (writer, reader, profile) in [
-    (&hadess, &upower, "performance"),
-    (&upower, &hadess, "power-saver"),
-    (&upower, &hadess, "balanced"),
+  for (writer, reader, profile, governor) in [
+    (&hadess, &upower, "performance", "performance"),
+    (&upower, &hadess, "power-saver", "powersave"),
+    (&upower, &hadess, "balanced", "schedutil"),
   ] {
     bounded(writer.set_property("ActiveProfile", profile))
       .await
@@ -59,6 +82,7 @@ async fn upower_name_serves_the_same_profile_state() {
     upower
       .assert_profile_change(&mut upower_changes, profile, "", 0)
       .await;
+    daemon.wait_file(GOVERNOR, governor).await;
   }
 
   let cookie: u32 =
@@ -95,5 +119,29 @@ async fn upower_name_serves_the_same_profile_state() {
     assert_eq!(message.read1::<u32>().unwrap(), cookie);
   }
 
+  daemon.shutdown("-TERM").await;
+}
+
+#[tokio::test]
+async fn builtin_rules_follow_the_chosen_profile() {
+  let mut daemon =
+    Harness::start(include_str!("../../config/src/config.toml")).await;
+  let connection = daemon.connection();
+  let upower = upower(&connection);
+  daemon.wait_file(EPP, "balance_performance").await;
+
+  // The normal poll interval is five seconds.
+  for (profile, epp) in [
+    ("performance", "performance"),
+    ("power-saver", "power"),
+    ("balanced", "balance_performance"),
+  ] {
+    tokio::time::timeout(Duration::from_secs(2), async {
+      upower.set_property("ActiveProfile", profile).await.unwrap();
+      daemon.wait_file(EPP, epp).await;
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{profile} did not apply within two seconds"));
+  }
   daemon.shutdown("-TERM").await;
 }
