@@ -178,13 +178,16 @@ async fn serve(
       tokio::spawn(future);
     }),
   )));
-  let ppd = ppd::register(&mut crossroads, Arc::clone(connection));
+  for (path, interface) in ppd::OBJECTS {
+    let token =
+      ppd::register(&mut crossroads, Arc::clone(connection), interface);
+    crossroads.insert(
+      path,
+      &[token],
+      PowerProfilesInterface::new(Arc::clone(&state)),
+    );
+  }
   let watt = watt::register(&mut crossroads, Arc::clone(connection));
-  crossroads.insert(
-    ppd::PATH,
-    &[ppd],
-    PowerProfilesInterface::new(Arc::clone(&state)),
-  );
   crossroads.insert(watt::PATH, &[watt], WattInterface::new(state, reload));
   connection.start_receive(
     MatchRule::new_method_call(),
@@ -195,7 +198,9 @@ async fn serve(
       true
     }),
   );
-  request_name(connection, "net.hadess.PowerProfiles").await?;
+  for (_, interface) in ppd::OBJECTS {
+    request_name(connection, interface).await?;
+  }
   request_name(connection, "dev.notashelf.Watt").await?;
   Ok(owner_changes)
 }

@@ -744,6 +744,14 @@ pub fn ppd(connection: &Connection) -> ServiceProxy {
   )
 }
 
+pub fn upower(connection: &Connection) -> ServiceProxy {
+  proxy(
+    connection,
+    "org.freedesktop.UPower.PowerProfiles",
+    "/org/freedesktop/UPower/PowerProfiles",
+  )
+}
+
 pub fn rule(name: &str, actions: &str) -> String {
   format!("[[rule]]\nname = {name:?}\npriority = 10\n{actions}\n")
 }

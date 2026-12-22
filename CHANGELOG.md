@@ -16,6 +16,15 @@ functionality, under the "Removed" section.
 
 ## Unreleased
 
+### Added
+
+- The power-profiles-daemon interface is also served as
+  `org.freedesktop.UPower.PowerProfiles` at
+  `/org/freedesktop/UPower/PowerProfiles`, the only name KDE Plasma 6 and
+  `powerprofilesctl` 0.30 use, with change signals on both names. It gains the
+  `Version` property, and `Profiles` lists the profiles lowest power first, as
+  power-profiles-daemon does.
+
 ### Fixed
 
 - Profile property changes on `net.hadess.PowerProfiles` carry the new values

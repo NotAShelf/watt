@@ -48,6 +48,17 @@ use crate::{
 
 pub(crate) const PATH: &str = "/net/hadess/PowerProfiles";
 pub(crate) const INTERFACE: &str = "net.hadess.PowerProfiles";
+
+/// Since power-profiles-daemon 0.20, both names expose the same state.
+/// KDE Plasma 6 and `powerprofilesctl` 0.30 use only the `UPower` name.
+pub(crate) const OBJECTS: [(&str, &str); 2] = [
+  (PATH, INTERFACE),
+  (
+    "/org/freedesktop/UPower/PowerProfiles",
+    "org.freedesktop.UPower.PowerProfiles",
+  ),
+];
+
 const DRIVER_NAME: &str = "watt";
 
 #[derive(Clone)]
@@ -223,10 +234,12 @@ pub(crate) async fn notify_holds_changed(
     log::warn!("failed to emit profile change signal: {error}");
   }
   for &cookie in released {
-    if let Err(error) =
-      send_signal(connection, PATH, INTERFACE, "ProfileReleased", (cookie,))
-    {
-      log::warn!("failed to emit ProfileReleased signal: {error}");
+    for (path, interface) in OBJECTS {
+      if let Err(error) =
+        send_signal(connection, path, interface, "ProfileReleased", (cookie,))
+      {
+        log::warn!("failed to emit ProfileReleased signal: {error}");
+      }
     }
   }
 }
@@ -253,8 +266,9 @@ fn performance_inhibited(holds: &[ProfileHold]) -> String {
 pub(crate) fn register(
   crossroads: &mut Crossroads,
   connection: Arc<SyncConnection>,
+  interface: &'static str,
 ) -> IfaceToken<PowerProfilesInterface> {
-  crossroads.register(INTERFACE, move |builder| {
+  crossroads.register(interface, move |builder| {
     builder
       .property::<String, _>("ActiveProfile")
       .get_async(|mut context, data: &mut PowerProfilesInterface| {
@@ -294,6 +308,11 @@ pub(crate) fn register(
     builder
       .property::<Vec<String>, _>("Actions")
       .get(|_, _: &mut PowerProfilesInterface| Ok(Vec::new()));
+    builder.property::<String, _>("Version").get(
+      |_, _: &mut PowerProfilesInterface| {
+        Ok(env!("CARGO_PKG_VERSION").to_owned())
+      },
+    );
     property_from_state(builder, "PerformanceDegraded", |s| {
       s.performance_degraded().unwrap_or_default().to_owned()
     });
@@ -361,9 +380,11 @@ pub(crate) fn register(
   })
 }
 
+/// Follow power-profiles-daemon's order, lowest power first.
 fn profiles() -> Vec<PropMap> {
   PowerProfile::all()
     .iter()
+    .rev()
     .map(|profile| {
       prop_map([
         ("Profile", boxed(profile.as_str().to_owned())),
@@ -410,13 +431,16 @@ pub(crate) fn profile_properties_changed(
   connection: &Arc<SyncConnection>,
   changed: &PropMap,
 ) -> Result<(), dbus::Error> {
-  send_signal(
-    connection,
-    PATH,
-    "org.freedesktop.DBus.Properties",
-    "PropertiesChanged",
-    (INTERFACE, changed, Vec::<String>::new()),
-  )
+  for (path, interface) in OBJECTS {
+    send_signal(
+      connection,
+      path,
+      "org.freedesktop.DBus.Properties",
+      "PropertiesChanged",
+      (interface, changed, Vec::<String>::new()),
+    )?;
+  }
+  Ok(())
 }
 
 pub(crate) fn send_signal<A: AppendAll>(
