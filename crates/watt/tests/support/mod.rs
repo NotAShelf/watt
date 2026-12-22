@@ -193,7 +193,22 @@ impl ServiceProxy {
     &self,
     member: &'static str,
   ) -> Result<SignalStream, dbus::Error> {
-    let mut rule = MatchRule::new_signal(self.interface, member);
+    self.receive_signal_on(self.interface, member).await
+  }
+
+  pub async fn property_changes(&self) -> SignalStream {
+    self
+      .receive_signal_on("org.freedesktop.DBus.Properties", "PropertiesChanged")
+      .await
+      .unwrap()
+  }
+
+  async fn receive_signal_on(
+    &self,
+    interface: &'static str,
+    member: &'static str,
+  ) -> Result<SignalStream, dbus::Error> {
+    let mut rule = MatchRule::new_signal(interface, member);
     rule.path = Some(self.path.into());
     let (guard, inner) =
       self.connection.inner.add_match(rule).await?.msg_stream();
@@ -201,6 +216,34 @@ impl ServiceProxy {
       _guard: guard,
       inner,
     })
+  }
+
+  pub async fn assert_profile_change(
+    &self,
+    changes: &mut SignalStream,
+    profile: &str,
+    inhibited: &str,
+    hold_count: usize,
+  ) {
+    bounded(async {
+      loop {
+        let signal = changes.next().await.unwrap();
+        let (interface, changed, invalidated): (String, PropMap, Vec<String>) =
+          signal.read3().unwrap();
+        assert_eq!(interface, self.interface);
+        assert!(invalidated.is_empty(), "{invalidated:?}");
+        if !changed.contains_key("ActiveProfile") {
+          // PerformanceDegraded can change independently.
+          continue;
+        }
+        assert_eq!(string(&changed, "ActiveProfile"), profile);
+        assert_eq!(string(&changed, "PerformanceInhibited"), inhibited);
+        let holds = &changed["ActiveProfileHolds"].0;
+        assert_eq!(holds.as_iter().unwrap().count(), hold_count);
+        break;
+      }
+    })
+    .await;
   }
 }
 
@@ -698,6 +741,14 @@ pub fn ppd(connection: &Connection) -> ServiceProxy {
     connection,
     "net.hadess.PowerProfiles",
     "/net/hadess/PowerProfiles",
+  )
+}
+
+pub fn upower(connection: &Connection) -> ServiceProxy {
+  proxy(
+    connection,
+    "org.freedesktop.UPower.PowerProfiles",
+    "/org/freedesktop/UPower/PowerProfiles",
   )
 }
 

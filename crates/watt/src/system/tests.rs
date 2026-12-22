@@ -20,7 +20,10 @@ use dbus::{
   },
 };
 use futures_channel::mpsc::UnboundedReceiver;
-use futures_util::StreamExt as _;
+use futures_util::{
+  FutureExt as _,
+  StreamExt as _,
+};
 use tokio::{
   task::{
     JoinHandle,
@@ -61,13 +64,83 @@ async fn closed_reload_channel_still_allows_polling() {
   let started = Instant::now();
   let event = timeout(
     Duration::from_secs(1),
-    next_daemon_event(shutdown.as_mut(), reload.as_mut(), &mut receiver, delay),
+    next_daemon_event(
+      shutdown.as_mut(),
+      reload.as_mut(),
+      &mut receiver,
+      &Notify::new(),
+      delay,
+    ),
   )
   .await
   .expect("closed reload channel must not stall polling")
   .expect("closed reload channel must not terminate tuning");
   assert!(matches!(event, DaemonEvent::Poll));
   assert!(started.elapsed() >= delay);
+}
+
+#[tokio::test]
+async fn profile_changes_wake_the_polling_loop() {
+  let (_sender, mut receiver) = mpsc::channel(1);
+  let shutdown = pending::<misstep::Result<()>>();
+  let reload = pending::<misstep::Result<()>>();
+  tokio::pin!(shutdown, reload);
+  let mut state = DaemonState::default();
+  let changed = Arc::clone(&state.profile_changed);
+
+  state.set_active_profile(PowerProfile::Balanced).unwrap();
+  assert!(changed.notified().now_or_never().is_none());
+
+  // A D-Bus call can land during a poll, before the loop waits again.
+  state.set_active_profile(PowerProfile::Performance).unwrap();
+  let event = timeout(
+    Duration::from_secs(1),
+    next_daemon_event(
+      shutdown.as_mut(),
+      reload.as_mut(),
+      &mut receiver,
+      &changed,
+      Duration::from_secs(MAX_POLL_INTERVAL_SECONDS),
+    ),
+  )
+  .await
+  .expect("a profile change must wake the polling loop")
+  .unwrap();
+  assert!(matches!(event, DaemonEvent::ProfileChanged));
+
+  let cookie = state.add_profile_hold(
+    PowerProfile::PowerSaver,
+    "test".to_owned(),
+    "watt-test".to_owned(),
+  );
+  assert!(changed.notified().now_or_never().is_some());
+  state.release_profile_hold(cookie).unwrap();
+  assert!(changed.notified().now_or_never().is_some());
+}
+
+#[test]
+fn only_effective_hold_changes_wake_the_polling_loop() {
+  let mut state = DaemonState::default();
+  let check = state.begin_profile_owner_check(":1.1");
+  state
+    .add_checked_profile_hold(
+      check,
+      PowerProfile::PowerSaver,
+      "test".to_owned(),
+      "watt-test".to_owned(),
+    )
+    .unwrap();
+  assert!(state.profile_changed.notified().now_or_never().is_some());
+
+  // Power saver takes priority until its owner disconnects.
+  state.add_profile_hold(
+    PowerProfile::Performance,
+    "test".to_owned(),
+    "watt-test".to_owned(),
+  );
+  assert!(state.profile_changed.notified().now_or_never().is_none());
+  state.release_profile_owner(":1.1");
+  assert!(state.profile_changed.notified().now_or_never().is_some());
 }
 
 #[test]
