@@ -232,7 +232,7 @@ async fn owner_changed(
     "removed {} profile hold(s) for disconnected owner {name}",
     released.len()
   );
-  ppd::notify_holds_changed(connection, &released);
+  ppd::notify_holds_changed(connection, state, &released).await;
   Ok(())
 }
 
@@ -267,41 +267,28 @@ impl StatusSnapshot {
     connection: &Arc<SyncConnection>,
   ) -> Result<(), dbus::Error> {
     let current = Self::new(&*state.read().await);
-    for (changed, path, interface, property) in [
-      (
-        current.error_count != self.error_count,
-        watt::PATH,
-        watt::INTERFACE,
-        "ErrorCount",
-      ),
-      (
-        current.latest_error != self.latest_error,
-        watt::PATH,
-        watt::INTERFACE,
-        "LatestError",
-      ),
-      (
-        current.performance_degraded != self.performance_degraded,
-        watt::PATH,
-        watt::INTERFACE,
-        "PerformanceDegraded",
-      ),
-      (
-        current.performance_degraded != self.performance_degraded,
-        ppd::PATH,
-        ppd::INTERFACE,
-        "PerformanceDegraded",
-      ),
-      (
-        current.conditions != self.conditions,
-        watt::PATH,
-        watt::INTERFACE,
-        "DegradedConditions",
-      ),
+    let degraded = current.performance_degraded != self.performance_degraded;
+    for (changed, property) in [
+      (current.error_count != self.error_count, "ErrorCount"),
+      (current.latest_error != self.latest_error, "LatestError"),
+      (degraded, "PerformanceDegraded"),
+      (current.conditions != self.conditions, "DegradedConditions"),
     ] {
       if changed {
-        ppd::properties_changed(connection, path, interface, property)?;
+        ppd::properties_changed(
+          connection,
+          watt::PATH,
+          watt::INTERFACE,
+          property,
+        )?;
       }
+    }
+    if degraded {
+      let value = current.performance_degraded.clone().unwrap_or_default();
+      ppd::profile_properties_changed(
+        connection,
+        &ppd::prop_map([("PerformanceDegraded", ppd::boxed(value))]),
+      )?;
     }
     for (changed, signal) in [
       (current.settings != self.settings, "AppliedSettingsChanged"),

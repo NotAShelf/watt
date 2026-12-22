@@ -40,6 +40,7 @@ use super::{
 use crate::{
   profile::{
     PowerProfile,
+    ProfileHold,
     ReleaseHoldError,
   },
   system::DaemonState,
@@ -109,7 +110,7 @@ impl PowerProfilesInterface {
       .await
       .set_active_profile(profile)
       .map_err(|error| MethodErr::failed(&error))?;
-    notify_holds_changed(&connection, &released);
+    notify_holds_changed(&connection, &self.state, &released).await;
     log::info!(
       "D-Bus: active profile set to {profile}",
       profile = profile.as_str()
@@ -158,7 +159,7 @@ impl PowerProfilesInterface {
       .add_owner_hold(&sender, profile, reason, application_id, is_connected)
       .await?;
     log::info!("D-Bus profile hold added, cookie={cookie}");
-    notify_holds_changed(&connection, &[]);
+    notify_holds_changed(&connection, &self.state, &[]).await;
     Ok(cookie)
   }
 
@@ -197,18 +198,30 @@ impl PowerProfilesInterface {
       }
     })?;
     log::info!("D-Bus profile hold released, cookie={cookie}");
-    notify_holds_changed(&connection, &[cookie]);
+    notify_holds_changed(&connection, &self.state, &[cookie]).await;
     Ok(())
   }
 }
 
-pub(crate) fn notify_holds_changed(
+/// Send the profile and hold values together. KDE's powerdevil ignores
+/// invalidations and only reads the changed values in `PropertiesChanged`.
+pub(crate) async fn notify_holds_changed(
   connection: &Arc<SyncConnection>,
+  state: &RwLock<DaemonState>,
   released: &[u32],
 ) {
-  emit_changed(connection, "ActiveProfile");
-  emit_changed(connection, "ActiveProfileHolds");
-  emit_changed(connection, "PerformanceInhibited");
+  let (profile, holds) = {
+    let state = state.read().await;
+    (state.active_profile(), state.profile_holds())
+  };
+  let changed = prop_map([
+    ("ActiveProfile", boxed(profile.as_str().to_owned())),
+    ("PerformanceInhibited", boxed(performance_inhibited(&holds))),
+    ("ActiveProfileHolds", boxed(active_profile_holds(holds))),
+  ]);
+  if let Err(error) = profile_properties_changed(connection, &changed) {
+    log::warn!("failed to emit profile change signal: {error}");
+  }
   for &cookie in released {
     if let Err(error) =
       send_signal(connection, PATH, INTERFACE, "ProfileReleased", (cookie,))
@@ -218,11 +231,23 @@ pub(crate) fn notify_holds_changed(
   }
 }
 
-fn emit_changed(connection: &Arc<SyncConnection>, property: &str) {
-  if let Err(error) = properties_changed(connection, PATH, INTERFACE, property)
-  {
-    log::warn!("failed to emit {property} change signal: {error}");
-  }
+fn active_profile_holds(holds: Vec<ProfileHold>) -> Vec<PropMap> {
+  holds
+    .into_iter()
+    .map(|hold| {
+      prop_map([
+        ("Profile", boxed(hold.profile.as_str().to_owned())),
+        ("Reason", boxed(hold.reason)),
+        ("ApplicationId", boxed(hold.application_id)),
+      ])
+    })
+    .collect()
+}
+
+fn performance_inhibited(holds: &[ProfileHold]) -> String {
+  holds
+    .first()
+    .map_or_else(String::new, |hold| hold.reason.clone())
 }
 
 pub(crate) fn register(
@@ -273,21 +298,10 @@ pub(crate) fn register(
       s.performance_degraded().unwrap_or_default().to_owned()
     });
     property_from_state(builder, "PerformanceInhibited", |s| {
-      s.profile_holds()
-        .first()
-        .map_or_else(String::new, |hold| hold.reason.clone())
+      performance_inhibited(&s.profile_holds())
     });
     property_from_state(builder, "ActiveProfileHolds", |s| {
-      s.profile_holds()
-        .into_iter()
-        .map(|hold| {
-          prop_map([
-            ("Profile", boxed(hold.profile.as_str().to_owned())),
-            ("Reason", boxed(hold.reason)),
-            ("ApplicationId", boxed(hold.application_id)),
-          ])
-        })
-        .collect::<Vec<_>>()
+      active_profile_holds(s.profile_holds())
     });
 
     builder.method_with_cr_async(
@@ -389,6 +403,19 @@ pub(crate) fn properties_changed(
     (interface.to_owned(), PropMap::new(), vec![
       property.to_owned(),
     ]),
+  )
+}
+
+pub(crate) fn profile_properties_changed(
+  connection: &Arc<SyncConnection>,
+  changed: &PropMap,
+) -> Result<(), dbus::Error> {
+  send_signal(
+    connection,
+    PATH,
+    "org.freedesktop.DBus.Properties",
+    "PropertiesChanged",
+    (INTERFACE, changed, Vec::<String>::new()),
   )
 }
 

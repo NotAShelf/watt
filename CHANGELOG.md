@@ -14,6 +14,15 @@ can be put in the "Changed" section or, if it's just to remove code or
 functionality, under the "Removed" section.
 -->
 
+## Unreleased
+
+### Fixed
+
+- Profile property changes on `net.hadess.PowerProfiles` carry the new values
+  in `PropertiesChanged`, as power-profiles-daemon sends them, instead of only
+  invalidating the property. KDE's powerdevil reads only the changed values,
+  so it never saw a profile change it had not made itself.
+
 ## 2.0.0
 
 This release involves a grand architectural refactor that has been planned for
