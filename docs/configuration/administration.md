@@ -14,7 +14,8 @@ systemctl reload dbus
 ```
 
 `net.hadess.PowerProfiles.conf` is the system bus policy. It lets root own
-`dev.notashelf.Watt` and `net.hadess.PowerProfiles` and lets any user call them.
+`dev.notashelf.Watt`, `net.hadess.PowerProfiles` and
+`org.freedesktop.UPower.PowerProfiles` and lets any user call them.
 `dev.notashelf.watt.policy` defines the polkit actions listed under
 [Daemon Commands](#daemon-commands). Without it, every request that needs
 authorization is denied.
@@ -41,10 +42,11 @@ WantedBy=multi-user.target
 ```
 
 Leave out `WATT_CONFIG` to use the built-in default configuration. Stop
-power-profiles-daemon first: it owns `net.hadess.PowerProfiles`, and Watt cannot
-register its interfaces while that name is taken. Without the bus, Watt still
-tunes, reloads on SIGHUP and restores settings, but commands that query or
-manage the running daemon cannot reach it.
+power-profiles-daemon first: it owns `net.hadess.PowerProfiles` and
+`org.freedesktop.UPower.PowerProfiles`, and Watt cannot register its interfaces
+while either name is taken. Without the bus, Watt still tunes, reloads on
+SIGHUP and restores settings, but commands that query or manage the running
+daemon cannot reach it.
 
 ## Configuration Sources
 
@@ -165,7 +167,11 @@ watt config --json active --watch
 
 The native service and interface are `dev.notashelf.Watt` at
 `/dev/notashelf/Watt`. The power-profiles-daemon compatible interface is
-`net.hadess.PowerProfiles` at `/net/hadess/PowerProfiles`.
+served under two names, as in power-profiles-daemon 0.20 and later:
+`net.hadess.PowerProfiles` at `/net/hadess/PowerProfiles`, and
+`org.freedesktop.UPower.PowerProfiles` at
+`/org/freedesktop/UPower/PowerProfiles`. KDE Plasma 6 and `powerprofilesctl`
+0.30 use only the latter.
 
 The native `InterfaceVersion` property is currently `1`. Within an interface
 version, existing wire types and field meanings stay compatible. New methods,
@@ -264,9 +270,10 @@ not replayed.
 
 ### Power Profiles Interface
 
-`net.hadess.PowerProfiles` follows power-profiles-daemon, so desktop profile
-switchers work unchanged. The profiles are `performance`, `balanced` and
-`power-saver`.
+Both names share one state. Watt signals each change on both, with the new
+property values in `PropertiesChanged`, as power-profiles-daemon does. The
+profiles are listed lowest power first: `power-saver`, `balanced` and
+`performance`.
 
 <!--markdownlint-disable MD013-->
 
@@ -274,6 +281,7 @@ switchers work unchanged. The profiles are `performance`, `balanced` and
 | ---------------------- | -------- | --------- | -------------------------------------------------------------------------------------------- |
 | `ActiveProfile`        | property | `s`       | Effective profile; writing it sets the preferred profile                                     |
 | `Profiles`             | property | `aa{sv}`  | `Profile`, `Driver` and `CpuDriver` for each profile; drivers are `watt`                     |
+| `Version`              | property | `s`       | Watt's version                                                                               |
 | `Actions`              | property | `as`      | Always empty                                                                                 |
 | `PerformanceDegraded`  | property | `s`       | Same value as the native property                                                            |
 | `PerformanceInhibited` | property | `s`       | Reason of one active hold, or empty                                                          |

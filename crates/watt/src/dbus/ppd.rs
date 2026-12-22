@@ -40,6 +40,7 @@ use super::{
 use crate::{
   profile::{
     PowerProfile,
+    ProfileHold,
     ReleaseHoldError,
   },
   system::DaemonState,
@@ -47,6 +48,17 @@ use crate::{
 
 pub(crate) const PATH: &str = "/net/hadess/PowerProfiles";
 pub(crate) const INTERFACE: &str = "net.hadess.PowerProfiles";
+
+/// Since power-profiles-daemon 0.20, both names expose the same state.
+/// KDE Plasma 6 and `powerprofilesctl` 0.30 use only the `UPower` name.
+pub(crate) const OBJECTS: [(&str, &str); 2] = [
+  (PATH, INTERFACE),
+  (
+    "/org/freedesktop/UPower/PowerProfiles",
+    "org.freedesktop.UPower.PowerProfiles",
+  ),
+];
+
 const DRIVER_NAME: &str = "watt";
 
 #[derive(Clone)]
@@ -109,7 +121,7 @@ impl PowerProfilesInterface {
       .await
       .set_active_profile(profile)
       .map_err(|error| MethodErr::failed(&error))?;
-    notify_holds_changed(&connection, &released);
+    notify_holds_changed(&connection, &self.state, &released).await;
     log::info!(
       "D-Bus: active profile set to {profile}",
       profile = profile.as_str()
@@ -158,7 +170,7 @@ impl PowerProfilesInterface {
       .add_owner_hold(&sender, profile, reason, application_id, is_connected)
       .await?;
     log::info!("D-Bus profile hold added, cookie={cookie}");
-    notify_holds_changed(&connection, &[]);
+    notify_holds_changed(&connection, &self.state, &[]).await;
     Ok(cookie)
   }
 
@@ -197,39 +209,66 @@ impl PowerProfilesInterface {
       }
     })?;
     log::info!("D-Bus profile hold released, cookie={cookie}");
-    notify_holds_changed(&connection, &[cookie]);
+    notify_holds_changed(&connection, &self.state, &[cookie]).await;
     Ok(())
   }
 }
 
-pub(crate) fn notify_holds_changed(
+/// Send the profile and hold values together. KDE's powerdevil ignores
+/// invalidations and only reads the changed values in `PropertiesChanged`.
+pub(crate) async fn notify_holds_changed(
   connection: &Arc<SyncConnection>,
+  state: &RwLock<DaemonState>,
   released: &[u32],
 ) {
-  emit_changed(connection, "ActiveProfile");
-  emit_changed(connection, "ActiveProfileHolds");
-  emit_changed(connection, "PerformanceInhibited");
+  let (profile, holds) = {
+    let state = state.read().await;
+    (state.active_profile(), state.profile_holds())
+  };
+  let changed = prop_map([
+    ("ActiveProfile", boxed(profile.as_str().to_owned())),
+    ("PerformanceInhibited", boxed(performance_inhibited(&holds))),
+    ("ActiveProfileHolds", boxed(active_profile_holds(holds))),
+  ]);
+  if let Err(error) = profile_properties_changed(connection, &changed) {
+    log::warn!("failed to emit profile change signal: {error}");
+  }
   for &cookie in released {
-    if let Err(error) =
-      send_signal(connection, PATH, INTERFACE, "ProfileReleased", (cookie,))
-    {
-      log::warn!("failed to emit ProfileReleased signal: {error}");
+    for (path, interface) in OBJECTS {
+      if let Err(error) =
+        send_signal(connection, path, interface, "ProfileReleased", (cookie,))
+      {
+        log::warn!("failed to emit ProfileReleased signal: {error}");
+      }
     }
   }
 }
 
-fn emit_changed(connection: &Arc<SyncConnection>, property: &str) {
-  if let Err(error) = properties_changed(connection, PATH, INTERFACE, property)
-  {
-    log::warn!("failed to emit {property} change signal: {error}");
-  }
+fn active_profile_holds(holds: Vec<ProfileHold>) -> Vec<PropMap> {
+  holds
+    .into_iter()
+    .map(|hold| {
+      prop_map([
+        ("Profile", boxed(hold.profile.as_str().to_owned())),
+        ("Reason", boxed(hold.reason)),
+        ("ApplicationId", boxed(hold.application_id)),
+      ])
+    })
+    .collect()
+}
+
+fn performance_inhibited(holds: &[ProfileHold]) -> String {
+  holds
+    .first()
+    .map_or_else(String::new, |hold| hold.reason.clone())
 }
 
 pub(crate) fn register(
   crossroads: &mut Crossroads,
   connection: Arc<SyncConnection>,
+  interface: &'static str,
 ) -> IfaceToken<PowerProfilesInterface> {
-  crossroads.register(INTERFACE, move |builder| {
+  crossroads.register(interface, move |builder| {
     builder
       .property::<String, _>("ActiveProfile")
       .get_async(|mut context, data: &mut PowerProfilesInterface| {
@@ -269,25 +308,19 @@ pub(crate) fn register(
     builder
       .property::<Vec<String>, _>("Actions")
       .get(|_, _: &mut PowerProfilesInterface| Ok(Vec::new()));
+    builder.property::<String, _>("Version").get(
+      |_, _: &mut PowerProfilesInterface| {
+        Ok(env!("CARGO_PKG_VERSION").to_owned())
+      },
+    );
     property_from_state(builder, "PerformanceDegraded", |s| {
       s.performance_degraded().unwrap_or_default().to_owned()
     });
     property_from_state(builder, "PerformanceInhibited", |s| {
-      s.profile_holds()
-        .first()
-        .map_or_else(String::new, |hold| hold.reason.clone())
+      performance_inhibited(&s.profile_holds())
     });
     property_from_state(builder, "ActiveProfileHolds", |s| {
-      s.profile_holds()
-        .into_iter()
-        .map(|hold| {
-          prop_map([
-            ("Profile", boxed(hold.profile.as_str().to_owned())),
-            ("Reason", boxed(hold.reason)),
-            ("ApplicationId", boxed(hold.application_id)),
-          ])
-        })
-        .collect::<Vec<_>>()
+      active_profile_holds(s.profile_holds())
     });
 
     builder.method_with_cr_async(
@@ -347,9 +380,11 @@ pub(crate) fn register(
   })
 }
 
+/// Follow power-profiles-daemon's order, lowest power first.
 fn profiles() -> Vec<PropMap> {
   PowerProfile::all()
     .iter()
+    .rev()
     .map(|profile| {
       prop_map([
         ("Profile", boxed(profile.as_str().to_owned())),
@@ -390,6 +425,22 @@ pub(crate) fn properties_changed(
       property.to_owned(),
     ]),
   )
+}
+
+pub(crate) fn profile_properties_changed(
+  connection: &Arc<SyncConnection>,
+  changed: &PropMap,
+) -> Result<(), dbus::Error> {
+  for (path, interface) in OBJECTS {
+    send_signal(
+      connection,
+      path,
+      "org.freedesktop.DBus.Properties",
+      "PropertiesChanged",
+      (interface, changed, Vec::<String>::new()),
+    )?;
+  }
+  Ok(())
 }
 
 pub(crate) fn send_signal<A: AppendAll>(
