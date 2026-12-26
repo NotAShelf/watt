@@ -1367,15 +1367,6 @@ impl DaemonState {
     self.profile.get_holds()
   }
 
-  pub fn add_profile_hold(
-    &mut self,
-    profile: profile::PowerProfile,
-    reason: String,
-    application_id: String,
-  ) -> u32 {
-    self.profile.add_hold(profile, reason, application_id)
-  }
-
   pub(crate) fn begin_profile_owner_check(
     &mut self,
     owner: &str,
@@ -1393,16 +1384,6 @@ impl DaemonState {
     self
       .profile
       .add_checked_hold(check, profile, reason, application_id)
-  }
-
-  /// Releases a profile hold that is not owned by a D-Bus client.
-  ///
-  /// # Errors
-  ///
-  /// Returns an error if `cookie` does not identify a hold or the hold belongs
-  /// to a D-Bus client.
-  pub fn release_profile_hold(&mut self, cookie: u32) -> misstep::Result<()> {
-    self.profile.release_hold(cookie)
   }
 
   /// Releases a profile hold. If `owner` is supplied, it must match the hold.

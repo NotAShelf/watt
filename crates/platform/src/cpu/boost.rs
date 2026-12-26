@@ -111,19 +111,31 @@ mod tests {
   use super::*;
   use crate::test_support::SystemFixture;
 
+  const NO_TURBO: &str = "/sys/devices/system/cpu/intel_pstate/no_turbo";
+
   #[test]
   fn global_backends_share_read_write_semantics() {
-    for (path, inverted) in GLOBAL_CONTROLS {
+    for (path, disabled, enabled) in [
+      (NO_TURBO, "1", "0"),
+      ("/sys/devices/system/cpu/amd_pstate/cpufreq/boost", "0", "1"),
+      (
+        "/sys/devices/system/cpu/cpufreq/amd_pstate_enable_boost",
+        "0",
+        "1",
+      ),
+      ("/sys/devices/system/cpu/cpufreq/boost", "0", "1"),
+    ] {
       let fixture = SystemFixture::new();
-      fixture.write(path, if inverted { "1" } else { "0" });
+      fixture.write(path, disabled);
 
       let capability = Cpu::boost_capabilities(iter::empty()).unwrap();
       assert!(capability.global);
-      assert_eq!(capability.inverted, inverted);
+      assert_eq!(capability.inverted, enabled == "0");
       assert_eq!(capability.paths, vec![PathBuf::from(path)]);
 
       assert_eq!(Cpu::turbo(iter::empty()).unwrap(), Some(false));
       Cpu::set_turbo(true, iter::empty()).unwrap();
+      assert_eq!(stdfs::read_to_string(fixture.path(path)).unwrap(), enabled);
       assert_eq!(Cpu::turbo(iter::empty()).unwrap(), Some(true));
 
       fixture.write(path, "2");
@@ -136,12 +148,11 @@ mod tests {
     let fixture = SystemFixture::new();
     assert_eq!(Cpu::turbo(iter::empty()).unwrap(), None);
 
-    let path = GLOBAL_CONTROLS[0].0;
-    fixture.write(path, "1");
-    fixture.fail_read(path, ErrorKind::PermissionDenied);
+    fixture.write(NO_TURBO, "1");
+    fixture.fail_read(NO_TURBO, ErrorKind::PermissionDenied);
     assert!(Cpu::turbo(iter::empty()).is_err());
 
-    fixture.clear_io(path);
+    fixture.clear_io(NO_TURBO);
     assert_eq!(Cpu::turbo(iter::empty()).unwrap(), Some(false));
   }
 

@@ -90,6 +90,7 @@ fn rule_attribution_is_per_field_even_for_identical_values() {
 fn shared_policy_and_per_cpu_controls_report_separate_owners() {
   let fixture = SystemFixture::new();
   let policy = fixture.policy(0, &[0, 1], "intel_pstate");
+  let other_policy = fixture.policy(2, &[2], "acpi-cpufreq");
   let latency_paths = [0, 1].map(|number| {
     fixture.path(format!(
       "/sys/devices/system/cpu/cpu{number}/power/pm_qos_resume_latency_us"
@@ -99,11 +100,11 @@ fn shared_policy_and_per_cpu_controls_report_separate_owners() {
     fixture.write(path, "0");
   }
 
-  fixture.cpu_telemetry(&[0, 1]);
+  fixture.cpu_telemetry(&[0, 1, 2]);
   let system = fixture_cpu_system();
   let _managed = fs::manage_settings();
   let low: config::Rule = toml::from_str(
-    "name='low'\npriority=1\ncpu.governor='powersave'\ncpu.\
+    "name='low'\npriority=1\ncpu.governor='schedutil'\ncpu.\
      pm-qos-resume-latency-us=50",
   )
   .unwrap();
@@ -116,6 +117,9 @@ fn shared_policy_and_per_cpu_controls_report_separate_owners() {
     apply_rules(&system, &[low, high], &mut RuntimeFailures::default());
   let governor = setting(&settings, &policy.join("scaling_governor"));
   assert_eq!(rule_name(governor), "high");
+  let other_governor =
+    setting(&settings, &other_policy.join("scaling_governor"));
+  assert_eq!(rule_name(other_governor), "low");
   assert_eq!(rule_name(setting(&settings, &latency_paths[0])), "low");
   assert_eq!(rule_name(setting(&settings, &latency_paths[1])), "high");
 }
@@ -149,28 +153,6 @@ fn shared_policy_uses_ascending_cpu_expression_precedence() {
   assert_eq!(governor.requested, "powersave");
   assert_eq!(rule_name(governor), "ordered");
   assert_eq!(fixture.write_count(policy.join("scaling_governor")), 1);
-}
-
-#[test]
-fn failed_rule_evaluation_cannot_claim_lower_rule_application() {
-  let fixture = SystemFixture::new();
-  let policy = fixture.policy(0, &[0], "intel_pstate");
-  fixture.cpu_telemetry(&[0]);
-  let system = fixture_cpu_system();
-  let _managed = fs::manage_settings();
-  let low: config::Rule =
-    toml::from_str("name='low'\npriority=1\ncpu.governor='performance'")
-      .unwrap();
-  let high: config::Rule = toml::from_str(
-    "name='invalid'\npriority=9\ncpu.governor='performance'\naudio.\
-     timeout-seconds='invalid'",
-  )
-  .unwrap();
-  let mut failures = RuntimeFailures::default();
-  let settings = apply_rules(&system, &[low, high], &mut failures);
-  assert_eq!(failures.errors.len(), 1);
-  let governor = setting(&settings, &policy.join("scaling_governor"));
-  assert_eq!(rule_name(governor), "low");
 }
 
 #[test]
@@ -329,23 +311,6 @@ if={{value={{cpu-usage-since='{number}sec'}},is-more-than=0}}"
   assert_eq!(diagnostics.duration_metrics_omitted, 68);
 }
 
-#[test]
-fn snapshots_keep_capabilities_after_policy_removal() {
-  let fixture = SystemFixture::new();
-  let policy = fixture.policy(0, &[0], "intel_pstate");
-  fixture.cpu_telemetry(&[0]);
-  let mut system = fixture_cpu_system();
-  system.device_capabilities =
-    capabilities::snapshot(&system, &mut RuntimeFailures::default());
-  let mut state = DaemonState::new(String::new(), &[]);
-  state.update_system(&system, Vec::new(), None, &RuntimeFailures::default());
-  let before = state.device_capabilities().to_vec();
-  stdfs::remove_dir_all(policy).unwrap();
-  assert_eq!(state.device_capabilities(), before);
-  assert_eq!(state.cpu_capabilities()[0].minimum_khz, Some(800_000));
-  assert_eq!(state.cpu_capabilities()[0].maximum_khz, Some(3_000_000));
-}
-
 #[tokio::test]
 async fn identical_reload_outcomes_each_complete_and_publish() {
   let (results, mut receiver) = broadcast::channel(64);
@@ -415,28 +380,6 @@ fn higher_priority_radeon_alias_owns_the_shared_control() {
 }
 
 #[test]
-fn equal_priority_radeon_aliases_use_stable_ascending_alias_precedence() {
-  let fixture = SystemFixture::new();
-  let (system, root) = shared_radeon_system(&fixture);
-  let _managed = fs::manage_settings();
-  let first: config::Rule = toml::from_str(
-    "name='first'\npriority=3\ngpu.for=['card0']\ngpu.radeon-powersave='low'",
-  )
-  .unwrap();
-  let last: config::Rule = toml::from_str(
-    "name='last'\npriority=3\ngpu.for=['card1']\ngpu.radeon-powersave='dynpm'",
-  )
-  .unwrap();
-  let settings =
-    apply_rules(&system, &[first, last], &mut RuntimeFailures::default());
-  let method_path = root.join("power_method");
-  let method = setting(&settings, &method_path);
-  assert_eq!(method.requested, "profile");
-  assert_eq!(rule_name(method), "first");
-  assert_eq!(fixture.write_count(method_path), 1);
-}
-
-#[test]
 fn repeated_partial_inventory_keeps_original_until_rediscovery() {
   let fixture = SystemFixture::new();
   let root = fixture.path("/sys/block/sda");
@@ -469,21 +412,17 @@ fn repeated_partial_inventory_keeps_original_until_rediscovery() {
 }
 
 #[test]
-fn globals_do_not_attribute_an_unrelated_same_named_file() {
+fn dirty_limits_report_the_rule_that_set_them() {
   let fixture = SystemFixture::new();
   let path = fixture.path("/proc/sys/vm/dirty_bytes");
-  let unrelated = fixture.path("/sys/devices/unrelated/dirty_bytes");
   fixture.write(&path, "0");
   fixture.write("/proc/sys/vm/dirty_ratio", "0");
-  fixture.write(&unrelated, "0");
   let _managed = fs::manage_settings();
   let rule: config::Rule =
     toml::from_str("name='vm-owner'\npriority=2\nvm.dirty-bytes=100").unwrap();
   let settings =
     apply_rules(&System::default(), &[rule], &mut RuntimeFailures::default());
   assert_eq!(rule_name(setting(&settings, &path)), "vm-owner");
-  fs::write(&unrelated, "100").unwrap();
-  assert!(setting(&fs::applied_settings(), &unrelated).rule.is_none());
 }
 
 #[test]

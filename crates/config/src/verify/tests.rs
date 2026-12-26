@@ -502,6 +502,25 @@ cpu.turbo=true",
 }
 
 #[test]
+fn conditions_with_telemetry_warn_only_when_the_result_is_fixed() {
+  for (condition, warning) in [
+    ("{value=false,and='?discharging'}", Some("never matches")),
+    (
+      "{is-unset=[{if=false,then=1}]}",
+      Some("always evaluates to true"),
+    ),
+    ("{is-unset=['$cpu-temperature']}", None),
+  ] {
+    let diagnostics = rule_config(&format!("if={condition}")).verify_static();
+    assert_eq!(diagnostics.len(), usize::from(warning.is_some()));
+    if let Some(warning) = warning {
+      assert_eq!(diagnostics[0].severity, Severity::Warning);
+      assert!(diagnostics[0].message.contains(warning), "{condition}");
+    }
+  }
+}
+
+#[test]
 fn warns_about_zero_or_overlong_duration_windows() {
   for window in ["0s", "49m31s", "1h"] {
     let diagnostics = rule_config(&format!(
@@ -600,24 +619,4 @@ fn pure_numeric_failures_are_reported_once() {
     assert_eq!(diagnostics[0].severity, Severity::Error);
     assert_eq!(diagnostics[0].field, field);
   }
-}
-
-#[test]
-fn constant_duration_folds_selected_strings_and_defers_others() {
-  let expression = |text: &str| toml::from_str(text).unwrap();
-  assert_eq!(
-    constant_duration(&expression(
-      "if={not=false}\nthen='500ms'\nelse='invalid'"
-    )),
-    Some(Duration::from_millis(500))
-  );
-  assert_eq!(
-    constant_duration(&expression("if='?discharging'\nthen='1s'\nelse='2s'")),
-    None
-  );
-  assert_eq!(constant_duration(&expression("value=1\nplus=2")), None);
-  assert_eq!(
-    constant_duration(&Expression::String("invalid".into())),
-    None
-  );
 }

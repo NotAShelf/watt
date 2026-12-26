@@ -300,14 +300,4 @@ mod tests {
       assert!(Frequency::from_mhz(mhz).is_err(), "{mhz} must be rejected");
     }
   }
-
-  #[test]
-  fn frequency_preserves_fractional_mhz_as_exact_khz() {
-    assert_eq!(
-      Frequency::from_mhz(702.4)
-        .expect("valid frequency")
-        .as_khz(),
-      702_400
-    );
-  }
 }

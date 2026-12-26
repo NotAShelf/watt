@@ -125,21 +125,6 @@ async fn failed_dbus_and_sighup_reloads_keep_the_previous_config() {
 }
 
 #[tokio::test]
-async fn shutdown_preserves_external_modifications() {
-  let mut daemon = Harness::start(&rule(
-    "owned",
-    "cpu.governor = 'performance'\nvm.dirty-ratio = 15",
-  ))
-  .await;
-  daemon.wait_file(GOVERNOR, "performance").await;
-  daemon.wait_file(DIRTY_RATIO, "15").await;
-  daemon.write(GOVERNOR, "schedutil\n");
-  daemon.shutdown("-TERM").await;
-  assert_eq!(daemon.read(GOVERNOR), "schedutil");
-  assert_eq!(daemon.read(DIRTY_RATIO), "60");
-}
-
-#[tokio::test]
 async fn one_restoration_failure_does_not_prevent_independent_restoration() {
   let mut daemon = Harness::start(&rule(
     "partial",

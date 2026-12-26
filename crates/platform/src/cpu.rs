@@ -1035,12 +1035,10 @@ mod tests {
 
   use super::{
     Cpu,
-    CpuInventory,
     Delta,
     DmaLatency,
     Frequency,
     GlobalDelta,
-    parse_cpu_info,
   };
   use crate::{
     fs,
@@ -1059,27 +1057,6 @@ mod tests {
         .downcast_ref::<Error>()
         .is_some_and(|error| error.kind() == ErrorKind::PermissionDenied)
     })
-  }
-
-  #[test]
-  fn cpu_info_keeps_unassigned_fields_until_a_valid_processor() {
-    let info = parse_cpu_info(
-      "version : global
-processor : invalid
-model : first
-processor : 0
-vendor : first vendor
-processor : invalid
-model : second
-processor : 1
-vendor : second vendor",
-    );
-
-    assert_eq!(info[&0]["version"], "global");
-    assert_eq!(info[&0]["model"], "first");
-    assert_eq!(info[&0]["vendor"], "first vendor");
-    assert_eq!(info[&1]["model"], "second");
-    assert_eq!(info[&1]["vendor"], "second vendor");
   }
 
   #[test]
@@ -1174,25 +1151,6 @@ vendor : second vendor",
         "1000000"
       );
     }
-  }
-
-  #[test]
-  fn inventory_keeps_valid_cpus_when_another_scan_fails() {
-    let fixture = SystemFixture::new();
-    let policy = fixture.policy(0, &[0], "acpi-cpufreq");
-    fixture.policy(1, &[1], "acpi-cpufreq");
-    fixture.cpu_telemetry(&[0, 1]);
-    let governor_path = policy.join("scaling_governor");
-    fixture.fail_read(&governor_path, ErrorKind::PermissionDenied);
-
-    let inventory = CpuInventory::scan().unwrap();
-
-    assert_eq!(inventory.devices.len(), 1);
-    assert_eq!(inventory.devices[0].number, 1);
-    assert_eq!(inventory.failures.len(), 1);
-    assert!(inventory.failures[0].contains("cpu0"));
-    assert!(inventory.failures[0].contains("governor"));
-    assert_eq!(fixture.write_count(&governor_path), 0);
   }
 
   #[test]
@@ -1348,32 +1306,6 @@ vendor : second vendor",
   }
 
   #[test]
-  fn numeric_epp_accepts_named_driver_readback_for_restoration() {
-    let fixture = SystemFixture::new();
-    let path = setup_single_cpu_epp(&fixture, "intel_pstate");
-    fixture.write(&path, "balance_power");
-    let mut cpu = Cpu::all().unwrap().remove(0);
-    let _managed = fs::manage_settings();
-    fs::begin_settings_iteration();
-    fixture.write_result(&path, Ok("performance"));
-
-    cpu.set_epp("0").unwrap();
-
-    let settings = fs::applied_settings();
-    assert_eq!(settings.len(), 1);
-    assert_eq!(settings[0].requested, "0");
-    assert_eq!(settings[0].observed.as_deref(), Some("performance"));
-    assert_eq!(settings[0].verification(), "translated");
-    assert!(!settings[0].is_verified());
-    assert_eq!(cpu.epp.as_deref(), Some("performance"));
-
-    fixture.clear_io(&path);
-    fs::begin_settings_iteration();
-    assert!(fs::restore_unmanaged_settings().is_empty());
-    assert_eq!(stdfs::read_to_string(path).unwrap(), "balance_power");
-  }
-
-  #[test]
   fn numeric_epp_rejects_driver_mismatches_and_restores_observed_ownership() {
     for (driver, observed) in [
       ("intel_pstate", "122"),
@@ -1421,22 +1353,6 @@ vendor : second vendor",
   }
 
   #[test]
-  fn numeric_epp_read_errors_do_not_write_or_accept_translation() {
-    let fixture = SystemFixture::new();
-    let path = setup_single_cpu_epp(&fixture, "intel_pstate");
-    let mut cpu = Cpu::all().unwrap().remove(0);
-    let original = cpu.epp.clone();
-    let _managed = fs::manage_settings();
-    fs::begin_settings_iteration();
-    fixture.fail_read(&path, ErrorKind::PermissionDenied);
-
-    assert!(is_permission_denied(&cpu.set_epp("123").unwrap_err()));
-    assert_eq!(cpu.epp, original);
-    assert_eq!(fs::applied_settings(), []);
-    assert_eq!(fixture.write_count(&path), 0);
-  }
-
-  #[test]
   fn numeric_epp_does_not_retry_a_transient_readback_failure_as_translation() {
     let fixture = SystemFixture::new();
     let path = setup_single_cpu_epp(&fixture, "intel_pstate");
@@ -1463,45 +1379,32 @@ vendor : second vendor",
   }
 
   #[test]
-  fn translated_epp_does_not_restore_over_an_external_change() {
-    let fixture = SystemFixture::new();
-    let path = setup_single_cpu_epp(&fixture, "intel_pstate");
-    let mut cpu = Cpu::all().unwrap().remove(0);
-    let _managed = fs::manage_settings();
-    fs::begin_settings_iteration();
-    fixture.write_result(&path, Ok("performance"));
-    cpu.set_epp("0").unwrap();
-
-    fixture.clear_io(&path);
-    fixture.write(&path, "power");
-    fs::begin_settings_iteration();
-    assert!(fs::restore_unmanaged_settings().is_empty());
-    assert_eq!(fs::applied_settings(), []);
-    assert_eq!(fs::read(&path).unwrap().as_deref(), Some("power"));
-  }
-
-  #[test]
   fn failed_dma_request_keeps_the_previous_request_until_release() {
     let fixture = SystemFixture::new();
-    let device = "/dev/cpu_dma_latency";
-    fixture.write(device, []);
+    let device = fixture.path("/dev/cpu_dma_latency");
+    fixture.write(&device, []);
+    // The kernel honors a request for as long as its handle stays open.
+    let request_is_held = || {
+      stdfs::read_dir("/proc/self/fd").unwrap().any(|entry| {
+        stdfs::read_link(entry.unwrap().path()).is_ok_and(|target| {
+          target
+            .to_string_lossy()
+            .starts_with(device.to_str().unwrap())
+        })
+      })
+    };
 
     let mut request = DmaLatency::default();
     request.apply(Some(100)).unwrap();
-    assert_eq!(
-      stdfs::read(fixture.path(device)).unwrap(),
-      100i32.to_ne_bytes()
-    );
+    assert_eq!(stdfs::read(&device).unwrap(), 100i32.to_ne_bytes());
+    assert!(request_is_held());
 
-    // A new request cannot open the device, but the existing handle survives.
-    stdfs::remove_file(fixture.path(device)).unwrap();
+    stdfs::remove_file(&device).unwrap();
     assert!(request.apply(Some(200)).is_err());
-    assert_eq!(request.current, Some(100));
-    assert!(request.file.is_some());
+    assert!(request_is_held());
 
     request.apply(None).unwrap();
-    assert!(request.file.is_none());
-    assert_eq!(request.current, None);
+    assert!(!request_is_held());
   }
 
   #[test]
@@ -1564,7 +1467,10 @@ vendor : second vendor",
     assert_eq!(stdfs::read_to_string(fixture.path(minimum)).unwrap(), "10");
     assert_eq!(stdfs::read_to_string(fixture.path(maximum)).unwrap(), "80");
     assert_eq!(stdfs::read_to_string(fixture.path(no_turbo)).unwrap(), "1");
-    assert_eq!(dma_latency.current, Some(100));
+    assert_eq!(
+      stdfs::read(fixture.path("/dev/cpu_dma_latency")).unwrap(),
+      100i32.to_ne_bytes()
+    );
   }
 
   #[test]

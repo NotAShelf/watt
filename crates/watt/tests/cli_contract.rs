@@ -230,7 +230,7 @@ async fn local_config_outputs_work_without_a_daemon() {
 }
 
 #[tokio::test]
-async fn daemon_sets_single_charge_thresholds() {
+async fn daemon_sets_and_restores_single_charge_thresholds() {
   let mut daemon = Harness::isolated(
     "[[rule]]\nname='end-only'\npriority=10\npower.for=['BAT0','BAT2']\npower.\
      charge-threshold-end=60\n[[rule]]\nname='start-only'\npriority=20\npower.\
@@ -290,4 +290,7 @@ async fn daemon_sets_single_charge_thresholds() {
   assert!(!devices.iter().any(|device| {
     device["subsystem"] == "power-supply" && device["name"] == "BAT3"
   }));
+  daemon.shutdown("-TERM").await;
+  assert_eq!(daemon.read(end), "80");
+  assert_eq!(daemon.read(start), "40");
 }

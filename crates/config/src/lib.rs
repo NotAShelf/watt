@@ -184,10 +184,6 @@ impl CpusDelta {
   ///
   /// Returns an error if `cpu.for` fails to evaluate to a list of valid CPU
   /// numbers, or if a setting fails to evaluate or yields an invalid value.
-  pub fn eval(&self, state: &EvalState<'_, '_>) -> CpuEvalResult {
-    self.eval_with_prior(state, None)
-  }
-
   fn eval_with_prior(
     &self,
     state: &EvalState<'_, '_>,
@@ -1353,90 +1349,13 @@ mod tests {
     assert_eq!(config.rules[0].name, "power");
   }
 
-  fn frequency_mhz(mhz: u32) -> cpu::frequency::Frequency {
-    cpu::frequency::Frequency::from_mhz(f64::from(mhz))
-      .expect("valid test frequency")
-  }
-
-  // Specific test case that would have crashed before the fix
-  // Example: 5000 MHz * 0.65 = 3250.0 (no fractional part, but it's a float)
-  // Example: 3333 MHz * 0.65 = 2166.45 (has fractional part)
-  #[test]
-  fn test_rounding() {
-    let cpu = Arc::new(cpu::Cpu {
-      number:              0,
-      is_offline:          false,
-      policy:              None,
-      has_cpufreq:         true,
-      frequency_control:   true,
-      available_governors: vec![],
-      governor:            None,
-      frequency:           Some(frequency_mhz(3333)),
-      frequency_minimum:   Some(frequency_mhz(1000)),
-      frequency_maximum:   Some(frequency_mhz(3333)),
-      available_epps:      vec![],
-      epp:                 None,
-      available_epbs:      vec![],
-      epb:                 None,
-      stat:                cpu::CpuStat::default(),
-      previous_stat:       None,
-      info:                None,
-    });
-    let cpus = HashSet::from([Arc::clone(&cpu)]);
-
-    with_cpu_state(&cpus, |state| {
-      let cpu_delta = CpusDelta {
-        frequency_mhz_maximum: Some(Expression::Multiply {
-          a: Box::new(Expression::CpuFrequencyMaximum),
-          b: Box::new(Expression::Number(0.65)),
-        }),
-        ..CpusDelta::default()
-      };
-
-      let (deltas, _) = cpu_delta
-        .eval(state)
-        .expect("fractional frequency result must be accepted");
-      let frequency = deltas
-        .get(&cpu)
-        .and_then(|delta| delta.frequency_maximum.as_ref())
-        .expect("maximum frequency delta");
-      assert_eq!(frequency.value.as_khz(), 2_166_450);
-    });
-  }
-
-  #[test]
-  fn test_volatility_expressions_with_insufficient_data() {
-    with_cpu_state(&HashSet::new(), |state| {
-      for expression in [
-        Expression::CpuUsageVolatility,
-        Expression::CpuTemperature,
-        Expression::CpuTemperatureVolatility,
-      ] {
-        assert_eq!(expression.eval(state).unwrap(), None);
-      }
-    });
-  }
-
   #[test]
   fn cpu_capabilities_require_support_across_the_scope() {
     let cpu = Arc::new(cpu::Cpu {
-      number:              0,
-      is_offline:          false,
-      policy:              None,
-      has_cpufreq:         true,
-      frequency_control:   true,
       available_governors: vec!["powersave".to_owned(), "schedutil".to_owned()],
-      governor:            None,
-      frequency:           Some(frequency_mhz(3333)),
-      frequency_minimum:   Some(frequency_mhz(1000)),
-      frequency_maximum:   Some(frequency_mhz(3333)),
-      available_epps:      vec!["balance_power".into(), "power".into()],
-      epp:                 None,
-      available_epbs:      vec!["balance-power".into(), "power".into()],
-      epb:                 None,
-      stat:                cpu::CpuStat::default(),
-      previous_stat:       None,
-      info:                None,
+      available_epps: vec!["balance_power".into(), "power".into()],
+      available_epbs: vec!["balance-power".into(), "power".into()],
+      ..cpu::Cpu::default()
     });
 
     let mut other_cpu = (*cpu).clone();

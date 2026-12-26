@@ -3,8 +3,6 @@ use std::{
   sync::Arc,
 };
 
-use watt_platform::test_support::SystemFixture;
-
 use super::{
   test_support::with_cpu_state,
   *,
@@ -38,7 +36,10 @@ fn battery_rule_uses_hardware_minimum_when_frequency_is_supported() {
       .find(|rule| rule.name == "battery-balanced")
       .expect("default battery-balanced rule");
 
-    let (deltas, _) = rule.cpu.eval(state).expect("evaluate CPU deltas");
+    let (deltas, _) = rule
+      .cpu
+      .eval_with_prior(state, None)
+      .expect("evaluate CPU deltas");
 
     assert_eq!(
       deltas
@@ -73,7 +74,10 @@ fn cpu_selectors_validate_indices_and_treat_lists_as_sets() {
         governor: Some(Expression::String("performance".into())),
         ..CpusDelta::default()
       };
-      assert!(rule.eval(state).is_err(), "accepted CPU selector {number}");
+      assert!(
+        rule.eval_with_prior(state, None).is_err(),
+        "accepted CPU selector {number}"
+      );
     }
     let rule = CpusDelta {
       for_: Some(Expression::List(vec![
@@ -84,7 +88,7 @@ fn cpu_selectors_validate_indices_and_treat_lists_as_sets() {
       turbo: Some(Expression::Boolean(false)),
       ..CpusDelta::default()
     };
-    let (deltas, global) = rule.eval(state).unwrap();
+    let (deltas, global) = rule.eval_with_prior(state, None).unwrap();
     assert_eq!(deltas.len(), 1);
     assert_eq!(
       deltas[&cpu]
@@ -99,7 +103,7 @@ fn cpu_selectors_validate_indices_and_treat_lists_as_sets() {
       for_: Some(Expression::List(vec![])),
       ..rule
     };
-    let (deltas, global) = empty.eval(state).unwrap();
+    let (deltas, global) = empty.eval_with_prior(state, None).unwrap();
     assert!(deltas.is_empty());
     assert_eq!(global.turbo.map(|setting| setting.value), Some(false));
   });
@@ -114,7 +118,10 @@ fn resume_latency_rules_reject_unrepresentable_values() {
         pm_qos_resume_latency_us: Some(Expression::Number(value)),
         ..CpusDelta::default()
       };
-      assert!(rule.eval(state).is_err(), "accepted resume latency {value}");
+      assert!(
+        rule.eval_with_prior(state, None).is_err(),
+        "accepted resume latency {value}"
+      );
     }
     for (expression, expected) in [
       (Expression::Number(0.0), "0"),
@@ -125,7 +132,7 @@ fn resume_latency_rules_reject_unrepresentable_values() {
         pm_qos_resume_latency_us: Some(expression),
         ..CpusDelta::default()
       };
-      let (deltas, _) = rule.eval(state).unwrap();
+      let (deltas, _) = rule.eval_with_prior(state, None).unwrap();
       assert_eq!(
         deltas
           .values()
@@ -135,54 +142,6 @@ fn resume_latency_rules_reject_unrepresentable_values() {
           .as_ref()
           .map(|setting| setting.value.as_str()),
         Some(expected)
-      );
-    }
-  });
-}
-
-#[test]
-fn shared_governor_uses_rule_priority_and_bias_stays_per_cpu() {
-  let fixture = SystemFixture::new();
-  fixture.policy(0, &[0, 1], "intel_pstate");
-  fixture.policy(2, &[2], "acpi-cpufreq");
-  fixture.cpu_telemetry(&[0, 1, 2]);
-  let discovered = cpu::Cpu::all().unwrap();
-  let cpus = discovered.into_iter().map(Arc::new).collect();
-  with_cpu_state(&cpus, |state| {
-    let high = CpusDelta {
-      for_: Some(Expression::List(vec![Expression::Number(1.0)])),
-      governor: Some(Expression::String("performance".into())),
-      energy_perf_bias: Some(Expression::String("performance".into())),
-      ..CpusDelta::default()
-    };
-    let low = CpusDelta {
-      governor: Some(Expression::String("powersave".into())),
-      ..CpusDelta::default()
-    };
-    let (high, _) = high.eval(state).unwrap();
-    let (low, _) = low.eval(state).unwrap();
-    assert_eq!(high.len(), 2);
-    for cpu in &cpus {
-      let preferred = high.get(cpu).cloned().unwrap_or_default();
-      let delta = preferred.or(&low[cpu]);
-      let expected = if cpu.number == 2 {
-        "powersave"
-      } else {
-        "performance"
-      };
-      assert_eq!(
-        delta
-          .governor
-          .as_ref()
-          .map(|setting| setting.value.as_str()),
-        Some(expected)
-      );
-      assert_eq!(
-        delta
-          .energy_perf_bias
-          .as_ref()
-          .map(|setting| setting.value.as_str()),
-        (cpu.number == 1).then_some("performance")
       );
     }
   });

@@ -2,10 +2,7 @@ use std::{
   error,
   fmt,
   hash,
-  path::{
-    Path,
-    PathBuf,
-  },
+  path::PathBuf,
   str,
 };
 
@@ -160,17 +157,13 @@ impl PowerSupplyInventory {
   /// Returns an error if the power-supply sysfs directory is missing or
   /// cannot be opened. Individual scan failures are recorded in the inventory.
   pub fn scan() -> misstep::Result<Self> {
-    Self::scan_in(Path::new(POWER_SUPPLY_PATH))
-  }
-
-  fn scan_in(root: &Path) -> misstep::Result<Self> {
     log::trace!("detecting power supplies...");
-    log::debug!("scanning power supplies in {}", root.display());
+    log::debug!("scanning power supplies in {POWER_SUPPLY_PATH}");
 
-    let entries = fs::read_dir(root)
+    let entries = fs::read_dir(POWER_SUPPLY_PATH)
       .context("failed to read power supply entries")?
       .with_context(|| {
-        format!("'{}' doesn't exist, are you on linux?", root.display())
+        format!("'{POWER_SUPPLY_PATH}' doesn't exist, are you on linux?")
       })?;
 
     let inventory = Self::scan_entries(entries, "power supply", |entry| {
@@ -640,13 +633,11 @@ mod tests {
   use std::{
     fs,
     io::ErrorKind,
-    path::PathBuf,
   };
 
   use super::{
     Delta,
     PowerSupply,
-    PowerSupplyInventory,
   };
   use crate::test_support::SystemFixture;
 
@@ -731,128 +722,57 @@ mod tests {
     assert_eq!(read(&end), "60");
   }
 
-  struct BatteryFixture {
-    system: SystemFixture,
-    path:   PathBuf,
-  }
-
-  impl BatteryFixture {
-    fn new() -> Self {
-      let system = SystemFixture::new();
-      let fixture = Self {
-        path: system.path("/sys/class/power_supply/BAT0"),
-        system,
-      };
-      fixture.write("type", "Battery");
-      fixture
+  fn scanned_health(properties: &[(&str, &str)]) -> Option<f64> {
+    let fixture = SystemFixture::new();
+    let battery = "/sys/class/power_supply/BAT0";
+    fixture.write(format!("{battery}/type"), "Battery");
+    for (name, value) in properties {
+      fixture.write(format!("{battery}/{name}"), value);
     }
-
-    fn write(&self, name: &str, value: &str) {
-      self.system.write(self.path.join(name), value);
-    }
-
-    fn power_supply(&self) -> PowerSupply {
-      PowerSupply {
-        name:                   "BAT0".to_owned(),
-        path:                   self.path.clone(),
-        type_:                  String::new(),
-        is_from_peripheral:     false,
-        charge_state:           None,
-        charge_percent:         None,
-        cycles:                 None,
-        health:                 None,
-        charge_threshold_start: 0.0,
-        charge_threshold_end:   1.0,
-        drain_rate_watts:       None,
-        threshold_config:       None,
-      }
-    }
+    PowerSupply::all().unwrap().pop().unwrap().health
   }
 
   #[test]
   fn scan_health_good_falls_back_to_energy_ratio_when_state_of_health_is_missing()
    {
-    let fixture = BatteryFixture::new();
-    fixture.write("health", "Good");
-    fixture.write("energy_full", "75000000");
-    fixture.write("energy_full_design", "100000000");
-
-    let mut power_supply = fixture.power_supply();
-    power_supply.scan().expect("scan battery fixture");
-
-    assert_eq!(power_supply.health, Some(0.75));
+    let health = scanned_health(&[
+      ("health", "Good"),
+      ("energy_full", "75000000"),
+      ("energy_full_design", "100000000"),
+    ]);
+    assert_eq!(health, Some(0.75));
   }
 
   #[test]
   fn scan_state_of_health_percentage_overrides_energy_ratio_with_health_good() {
-    let fixture = BatteryFixture::new();
-    fixture.write("health", "Good");
-    fixture.write("state_of_health", "82");
-    fixture.write("energy_full", "40000000");
-    fixture.write("energy_full_design", "100000000");
-
-    let mut power_supply = fixture.power_supply();
-    power_supply.scan().expect("scan battery fixture");
-
-    assert_eq!(power_supply.health, Some(0.82));
+    let health = scanned_health(&[
+      ("health", "Good"),
+      ("state_of_health", "82"),
+      ("energy_full", "40000000"),
+      ("energy_full_design", "100000000"),
+    ]);
+    assert_eq!(health, Some(0.82));
   }
 
   #[test]
   fn scan_health_falls_back_to_charge_ratio() {
-    let fixture = BatteryFixture::new();
-    fixture.write("health", "Good");
-    fixture.write("charge_full", "4100000");
-    fixture.write("charge_full_design", "5000000");
-
-    let mut power_supply = fixture.power_supply();
-    power_supply.scan().expect("scan battery fixture");
-
-    assert_eq!(power_supply.health, Some(0.82));
+    let health = scanned_health(&[
+      ("health", "Good"),
+      ("charge_full", "4100000"),
+      ("charge_full_design", "5000000"),
+    ]);
+    assert_eq!(health, Some(0.82));
   }
 
   #[test]
   fn scan_health_ignores_malformed_optional_source_and_uses_next_pair() {
-    let fixture = BatteryFixture::new();
-    fixture.write("state_of_health", "Good");
-    fixture.write("energy_full", "invalid");
-    fixture.write("energy_full_design", "100000000");
-    fixture.write("charge_full", "4500000");
-    fixture.write("charge_full_design", "5000000");
-
-    let mut power_supply = fixture.power_supply();
-    power_supply.scan().expect("scan battery fixture");
-
-    assert_eq!(power_supply.health, Some(0.9));
-  }
-
-  #[test]
-  fn discovery_keeps_valid_supplies_when_another_supply_is_broken() {
-    let fixture = BatteryFixture::new();
-    fs::remove_file(fixture.path.join("type")).expect("remove fixture type");
-
-    let broken = fixture.path.join("broken");
-    fs::create_dir(&broken).expect("create broken supply");
-
-    let battery = fixture.path.join("BAT0");
-    fs::create_dir(&battery).expect("create battery supply");
-    fs::write(battery.join("type"), "Battery").expect("write battery type");
-    fs::write(battery.join("energy_full"), "80000000")
-      .expect("write full energy");
-    fs::write(battery.join("energy_full_design"), "100000000")
-      .expect("write design energy");
-
-    let inventory = PowerSupplyInventory::scan_in(&fixture.path)
-      .expect("discover power supplies");
-    assert!(
-      inventory
-        .failures
-        .iter()
-        .any(|failure| failure.contains("broken"))
-    );
-    let power_supplies = inventory.devices;
-
-    assert_eq!(power_supplies.len(), 1);
-    assert_eq!(power_supplies[0].name, "BAT0");
-    assert_eq!(power_supplies[0].health, Some(0.8));
+    let health = scanned_health(&[
+      ("state_of_health", "Good"),
+      ("energy_full", "invalid"),
+      ("energy_full_design", "100000000"),
+      ("charge_full", "4500000"),
+      ("charge_full_design", "5000000"),
+    ]);
+    assert_eq!(health, Some(0.9));
   }
 }

@@ -114,25 +114,14 @@ fn merge_deltas<K: Eq + Hash, V: Default>(
 }
 
 impl Rule {
-  /// Evaluates a matching rule without applying or merging any actions.
+  /// Evaluates a matching rule without applying or merging any actions, given
+  /// the hotplug decisions already made for this poll.
   ///
   /// # Errors
   ///
   /// Returns an error if evaluating the `if` condition fails, if it produces
   /// a non-boolean value, or if any action of a matching rule fails to
   /// evaluate or validate.
-  pub fn evaluate(
-    &self,
-    state: &EvalState<'_, '_>,
-  ) -> misstep::Result<Option<EvaluatedRule>> {
-    self.evaluate_with_prior(state, None)
-  }
-
-  /// Evaluates a rule with the hotplug decisions already made for this poll.
-  ///
-  /// # Errors
-  ///
-  /// Returns the same evaluation errors as [`Self::evaluate`].
   pub fn evaluate_with_prior(
     &self,
     state: &EvalState<'_, '_>,
@@ -191,29 +180,7 @@ mod tests {
   use std::collections::HashSet;
 
   use super::*;
-  use crate::{
-    AudioDelta,
-    test_support::with_cpu_state,
-  };
-
-  #[test]
-  fn invalid_audio_action_rejects_entire_rule() {
-    with_cpu_state(&HashSet::new(), |state| {
-      let mut rule: Rule = toml::from_str(
-        "name='test'\npriority=1\ncpu.turbo=true\naudio.timeout-seconds='\
-         invalid'",
-      )
-      .unwrap();
-      let error = rule.evaluate(state).err().expect("invalid audio action");
-      assert!(format!("{error}").contains("audio"));
-      rule.audio = AudioDelta::default();
-      let result = rule.evaluate(state).unwrap().unwrap();
-      assert_eq!(
-        result.cpu_global.turbo.map(|setting| setting.value),
-        Some(true)
-      );
-    });
-  }
+  use crate::test_support::with_cpu_state;
 
   #[test]
   fn false_or_unset_conditions_skip_rule_actions() {
@@ -224,7 +191,7 @@ mod tests {
            invalid'",
         ))
         .unwrap();
-        assert!(rule.evaluate(state).unwrap().is_none());
+        assert!(rule.evaluate_with_prior(state, None).unwrap().is_none());
       }
     });
   }

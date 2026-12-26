@@ -66,6 +66,8 @@ fn evaluation_short_circuits_and_propagates_unset_values() {
       ),
       ("cpu-usage-since = '$cpu-temperature'", None),
       ("not = '$cpu-temperature'", None),
+      ("minimum = [1, '$cpu-usage-volatility']", None),
+      ("minimum = [1, '$cpu-temperature-volatility']", None),
       ("value = '$cpu-temperature'\nplus = '%cpu-usage'", None),
       ("minimum = [1, '$cpu-temperature', '%cpu-usage']", None),
       (

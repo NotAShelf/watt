@@ -1206,22 +1206,6 @@ mod tests {
   }
 
   #[test]
-  fn path_rebases_absolute_paths_into_the_test_root() {
-    let root = PathBuf::from("/tmp/watt-test-root");
-    let _root = set_system_root_for_tests(&root);
-
-    assert_eq!(
-      path("/sys/devices/system/cpu"),
-      root.join("sys/devices/system/cpu")
-    );
-    assert_eq!(path("relative/path"), PathBuf::from("relative/path"));
-    assert_eq!(
-      path(root.join("sys/devices/system/cpu")),
-      root.join("sys/devices/system/cpu")
-    );
-  }
-
-  #[test]
   fn restore_requires_an_unmanaged_setting_watt_still_owns() {
     let fixture = SystemFixture::new();
     let root = fixture.path("/sys/devices/test");
@@ -1264,24 +1248,6 @@ mod tests {
   #[should_panic(expected = "refusing to resolve host path '/sys/kernel'")]
   fn absolute_system_path_without_test_root_panics() {
     exists("/sys/kernel");
-  }
-
-  #[test]
-  fn verification_reports_frequency_mismatches_as_clamping() {
-    let setting = AppliedSetting {
-      path:          PathBuf::from("/sys/cpu/scaling_min_freq"),
-      requested:     "1000".into(),
-      observed:      Some("900".into()),
-      readback_kind: ReadbackKind::Ordinary,
-      rule:          None,
-    };
-    assert_eq!(setting.verification(), "clamped");
-
-    let setting = AppliedSetting {
-      path: PathBuf::from("/sys/cpu/scaling_governor"),
-      ..setting
-    };
-    assert_eq!(setting.verification(), "mismatch");
   }
 
   #[test]

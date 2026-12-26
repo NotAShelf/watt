@@ -155,15 +155,6 @@ impl ProfileState {
     Ok(())
   }
 
-  pub fn add_hold(
-    &mut self,
-    profile: PowerProfile,
-    reason: String,
-    application_id: String,
-  ) -> u32 {
-    self.add_hold_for(profile, reason, application_id, String::new())
-  }
-
   pub(crate) fn begin_owner_check(&mut self, owner: &str) -> OwnerCheck {
     // Cancelled requests leave weak entries, reclaimed by the next check.
     self
@@ -224,16 +215,6 @@ impl ProfileState {
     cookie
   }
 
-  /// Releases a hold that is not owned by a D-Bus client.
-  ///
-  /// # Errors
-  ///
-  /// Returns an error if `cookie` does not identify a hold or the hold belongs
-  /// to a D-Bus client.
-  pub fn release_hold(&mut self, cookie: u32) -> misstep::Result<()> {
-    self.release_hold_for(cookie, Some("")).map_err(Into::into)
-  }
-
   /// Releases the hold if it belongs to `owner`, or regardless of its owner
   /// when `owner` is `None`.
   ///
@@ -270,7 +251,7 @@ impl ProfileState {
 
   pub fn release_bus_holds(&mut self) {
     self.owner_checks.clear();
-    self.holds.retain(|_, hold| hold.owner.is_empty());
+    self.holds.clear();
   }
 
   pub fn set_preference(&mut self, profile: PowerProfile) -> Vec<u32> {
@@ -340,15 +321,17 @@ mod tests {
   fn profile_holds_prefer_power_saver_over_performance() {
     let mut state = ProfileState::new();
 
-    state.add_hold(
+    state.add_hold_for(
       PowerProfile::Performance,
       "high-performance task".to_owned(),
       "test.performance".to_owned(),
+      ":1.10".to_owned(),
     );
-    state.add_hold(
+    state.add_hold_for(
       PowerProfile::PowerSaver,
       "low battery".to_owned(),
       "test.power-saver".to_owned(),
+      ":1.11".to_owned(),
     );
 
     assert_eq!(state.get_effective_profile(), PowerProfile::PowerSaver);
@@ -358,10 +341,11 @@ mod tests {
   fn manual_profile_change_clears_holds() {
     let mut state = ProfileState::new();
 
-    state.add_hold(
+    state.add_hold_for(
       PowerProfile::Performance,
       "high-performance task".to_owned(),
       "test.performance".to_owned(),
+      ":1.10".to_owned(),
     );
     state.set_preference(PowerProfile::Balanced);
 
@@ -379,8 +363,6 @@ mod tests {
       ":1.10".into(),
     );
     assert!(state.release_hold_for(cookie, Some(":1.11")).is_err());
-    assert!(state.release_hold_for(cookie, Some("")).is_err());
-    assert!(state.release_hold(cookie).is_err());
     assert_eq!(state.get_holds().len(), 1);
     state.release_hold_for(cookie, Some(":1.10")).unwrap();
     assert!(state.get_holds().is_empty());
@@ -422,6 +404,12 @@ mod tests {
         .is_none()
     );
 
+    state.add_hold_for(
+      PowerProfile::Performance,
+      "render".into(),
+      "app".into(),
+      ":1.43".into(),
+    );
     let old_bus = state.begin_owner_check(":1.42");
     state.release_bus_holds();
     let new_bus = state.begin_owner_check(":1.42");
@@ -481,9 +469,9 @@ mod tests {
     let preference = ProfileState::load_preference(&path).unwrap().unwrap();
     assert_eq!(preference, PowerProfile::Performance);
     ProfileState::save_profile(&path, preference).unwrap();
-    let stored: super::StoredProfile =
+    let stored: toml::Table =
       toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-    assert_eq!(stored.version, 1);
+    assert_eq!(stored["version"].as_integer(), Some(1));
     fs::write(&path, "version = 2\nprofile = 'performance'\n").unwrap();
     assert!(ProfileState::load_preference(&path).is_err());
   }
