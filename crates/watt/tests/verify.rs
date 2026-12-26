@@ -28,7 +28,6 @@ async fn hardware_verification_reports_controls_and_rejects_partial_discovery()
     fs::create_dir_all(root.join(path)).unwrap();
   }
   write("proc/stat", "cpu 1 0 1 8 0 0 0 0\ncpu0 1 0 1 8 0 0 0 0\n");
-  write("proc/cpuinfo", "processor : 0\n\n");
   write("sys/firmware/acpi/platform_profile", "balanced");
   write("sys/firmware/acpi/platform_profile_choices", "balanced");
   write("sys/class/power_supply/BAT0/type", "Battery");

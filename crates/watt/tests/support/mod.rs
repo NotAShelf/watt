@@ -437,13 +437,10 @@ impl Harness {
 
   pub fn telemetry(&self, cpus: &[u32]) {
     let mut stat = String::from("cpu 1 0 1 8 0 0 0 0\n");
-    let mut info = String::new();
     for cpu in cpus {
       writeln!(stat, "cpu{cpu} 1 0 1 8 0 0 0 0").unwrap();
-      writeln!(info, "processor : {cpu}\n").unwrap();
     }
     self.write("/proc/stat", stat);
-    self.write("/proc/cpuinfo", info);
   }
 
   pub fn config(&self, contents: &str) {

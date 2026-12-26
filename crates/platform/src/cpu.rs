@@ -11,7 +11,6 @@ use std::{
   },
   hash,
   io::Write,
-  mem,
   path::{
     Path,
     PathBuf,
@@ -52,7 +51,6 @@ pub(crate) fn is_dynamic_epp_readback(value: &str) -> bool {
 struct CpuScanCache {
   policies: RefCell<HashMap<PathBuf, Arc<Policy>>>,
   stat:     OnceCell<HashMap<u32, CpuStat>>,
-  info:     OnceCell<HashMap<u32, Arc<HashMap<String, String>>>>,
 }
 
 impl CpuScanCache {
@@ -86,33 +84,6 @@ fn once_cell_try_init<'a, T>(
   cell
     .get()
     .with_context(|| format!("{label} cache was not initialized"))
-}
-
-fn parse_cpu_info(content: &str) -> HashMap<u32, Arc<HashMap<String, String>>> {
-  let mut info = HashMap::new();
-  let mut current_number = None;
-  let mut current_data = HashMap::new();
-
-  let fields = content.lines().filter_map(|line| line.split_once(':'));
-  for (key, value) in fields {
-    let key = key.trim();
-    let value = value.trim();
-    if key != "processor" {
-      current_data.insert(key.to_owned(), value.to_owned());
-      continue;
-    }
-
-    // Without a valid processor number, keep the fields for the next record.
-    if let Some(number) = current_number {
-      info.insert(number, Arc::new(mem::take(&mut current_data)));
-    }
-    current_number = value.parse::<u32>().ok();
-  }
-
-  if let Some(number) = current_number {
-    info.insert(number, Arc::new(current_data));
-  }
-  info
 }
 
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
@@ -193,7 +164,6 @@ pub struct Cpu {
   pub stat:          CpuStat,
   /// Previous stat reading for calculating current usage.
   pub previous_stat: Option<CpuStat>,
-  pub info:          Option<Arc<HashMap<String, String>>>,
 }
 
 impl PartialEq for Cpu {
@@ -354,7 +324,6 @@ impl Cpu {
     self.scan_epb()?;
 
     self.scan_stat(cache)?;
-    self.scan_info(cache)?;
     self.remember_online_policy();
 
     Ok(())
@@ -509,21 +478,6 @@ impl Cpu {
       .get(&self.number)
       .with_context(|| format!("failed to get stat of {self}"))?
       .clone();
-
-    Ok(())
-  }
-
-  fn scan_info(&mut self, cache: &CpuScanCache) -> misstep::Result<()> {
-    log::trace!("scanning info for CPU {number}", number = self.number);
-
-    let info = once_cell_try_init(&cache.info, "CPU info", || {
-      let content = fs::read("/proc/cpuinfo")
-        .context("failed to read CPU info")?
-        .context("/proc/cpuinfo does not exist")?;
-      Ok(parse_cpu_info(&content))
-    })?;
-
-    self.info = info.get(&self.number).cloned();
 
     Ok(())
   }
