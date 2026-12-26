@@ -156,6 +156,21 @@ macro_rules! impl_delta {
 
 pub(crate) use impl_delta;
 
+/// Joins all errors into one.
+pub(crate) fn combine_failures(
+  results: impl IntoIterator<Item = Option<misstep::Result<()>>>,
+) -> misstep::Result<()> {
+  let failures: Vec<_> = results
+    .into_iter()
+    .flatten()
+    .filter_map(|result| result.err().map(|error| format!("{error}")))
+    .collect();
+  if !failures.is_empty() {
+    bail!("{}", failures.join("; "));
+  }
+  Ok(())
+}
+
 fn writing_rule() -> Option<RuleOrigin> {
   WRITING_RULE.with(|slot| {
     let rule = slot.take();

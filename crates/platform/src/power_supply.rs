@@ -383,34 +383,42 @@ impl PowerSupply {
         .scan_health()
         .with_context(|| format!("failed to read {self} health"))?;
 
+      // Prefer a config with both files, but some drivers only have one.
       self.threshold_config = POWER_SUPPLY_THRESHOLD_CONFIGS
         .iter()
         .find(|config| {
-          self.path.join(config.path_start).exists()
-            && self.path.join(config.path_end).exists()
+          fs::exists(self.path.join(config.path_start))
+            && fs::exists(self.path.join(config.path_end))
+        })
+        .or_else(|| {
+          POWER_SUPPLY_THRESHOLD_CONFIGS.iter().find(|config| {
+            fs::exists(self.path.join(config.path_start))
+              || fs::exists(self.path.join(config.path_end))
+          })
         })
         .copied();
 
-      self.charge_threshold_start = if let Some(config) = self.threshold_config
-      {
-        fs::read_n::<u32>(self.path.join(config.path_start))
-          .with_context(|| {
-            format!("failed to read {self} charge threshold start")
-          })?
-          .map_or(0.0, |percent| f64::from(percent) / 100.0)
-      } else {
-        0.0
-      };
+      self.charge_threshold_start =
+        if let Some(path) = self.charge_threshold_path_start() {
+          fs::read_n::<u32>(path)
+            .with_context(|| {
+              format!("failed to read {self} charge threshold start")
+            })?
+            .map_or(0.0, |percent| f64::from(percent) / 100.0)
+        } else {
+          0.0
+        };
 
-      self.charge_threshold_end = if let Some(config) = self.threshold_config {
-        fs::read_n::<u32>(self.path.join(config.path_end))
-          .with_context(|| {
-            format!("failed to read {self} charge threshold end")
-          })?
-          .map_or(1.0, |percent| f64::from(percent) / 100.0)
-      } else {
-        1.0
-      };
+      self.charge_threshold_end =
+        if let Some(path) = self.charge_threshold_path_end() {
+          fs::read_n::<u32>(path)
+            .with_context(|| {
+              format!("failed to read {self} charge threshold end")
+            })?
+            .map_or(1.0, |percent| f64::from(percent) / 100.0)
+        } else {
+          1.0
+        };
 
       self.drain_rate_watts = if let Some(drain) = self
         .read_telemetry_n::<i32>("power_now")
@@ -448,6 +456,7 @@ impl PowerSupply {
     self
       .threshold_config
       .map(|config| self.path.join(config.path_start))
+      .filter(|path| fs::exists(path))
   }
 
   #[must_use]
@@ -455,6 +464,7 @@ impl PowerSupply {
     self
       .threshold_config
       .map(|config| self.path.join(config.path_end))
+      .filter(|path| fs::exists(path))
   }
 
   fn set_charge_threshold(
@@ -466,8 +476,8 @@ impl PowerSupply {
     let percent = threshold_percentage(threshold)?;
     let path = path.ok_or_else(|| {
       report!(
-        "power supply '{name}' does not support changing charge threshold \
-         levels",
+        "power supply '{name}' does not support changing the charge {kind} \
+         threshold",
         name = self.name,
       )
     })?;
@@ -606,23 +616,22 @@ impl Delta {
   /// # Errors
   ///
   /// Returns an error if a threshold does not represent a whole percentage
-  /// from 0 to 100 or its control cannot be updated. A start threshold change
-  /// remains in effect if updating the end threshold fails.
+  /// from 0 to 100 or its control cannot be updated. The end threshold is still
+  /// set if the start threshold fails.
   pub fn apply(&self, power_supply: &mut PowerSupply) -> misstep::Result<()> {
     let start = self.charge_threshold_start.as_ref();
     let end = self.charge_threshold_end.as_ref();
     for setting in [start, end].into_iter().flatten() {
       threshold_percentage(setting.value)?;
     }
-    if let Some(setting) = start {
-      setting.apply(|&value| power_supply.set_charge_threshold_start(value))?;
-    }
-
-    if let Some(setting) = end {
-      setting.apply(|&value| power_supply.set_charge_threshold_end(value))?;
-    }
-
-    Ok(())
+    fs::combine_failures([
+      start.map(|setting| {
+        setting.apply(|&value| power_supply.set_charge_threshold_start(value))
+      }),
+      end.map(|setting| {
+        setting.apply(|&value| power_supply.set_charge_threshold_end(value))
+      }),
+    ])
   }
 }
 
@@ -630,6 +639,7 @@ impl Delta {
 mod tests {
   use std::{
     fs,
+    io::ErrorKind,
     path::PathBuf,
   };
 
@@ -682,6 +692,43 @@ mod tests {
     );
     assert_eq!(supply.charge_threshold_start, 1.0);
     assert_eq!(supply.charge_threshold_end, 1.0);
+  }
+
+  #[test]
+  fn failed_start_threshold_does_not_skip_end() {
+    let fixture = SystemFixture::new();
+    let battery = "/sys/class/power_supply/BAT0";
+    let start = format!("{battery}/charge_control_start_threshold");
+    let end = format!("{battery}/charge_control_end_threshold");
+    fixture.write(format!("{battery}/type"), "Battery");
+    let delta = Delta {
+      charge_threshold_start: Some(0.4.into()),
+      charge_threshold_end:   Some(0.6.into()),
+    };
+    let apply = || {
+      let mut supply = PowerSupply::all().unwrap().pop().unwrap();
+      delta.apply(&mut supply).unwrap_err().to_string()
+    };
+    let read = |path: &str| fs::read_to_string(fixture.path(path)).unwrap();
+
+    let error = apply();
+    assert!(error.contains("charge start threshold"), "{error}");
+    assert!(error.contains("charge end threshold"), "{error}");
+
+    fixture.write(&end, "80");
+    let error = apply();
+    assert!(error.contains("charge start threshold"), "{error}");
+    assert!(!error.contains("charge end threshold"), "{error}");
+    assert_eq!(read(&end), "60");
+    assert!(!fixture.path(&start).exists());
+
+    fixture.write(&start, "30");
+    fixture.write(&end, "80");
+    fixture.write_result(&start, Err(ErrorKind::InvalidInput));
+    let error = apply();
+    assert!(error.contains("charge threshold start"), "{error}");
+    assert_eq!(read(&start), "30");
+    assert_eq!(read(&end), "60");
   }
 
   struct BatteryFixture {

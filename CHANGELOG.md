@@ -14,8 +14,6 @@ can be put in the "Changed" section or, if it's just to remove code or
 functionality, under the "Removed" section.
 -->
 
-## Unreleased
-
 ## 2.0.0
 
 This release involves a grand architectural refactor that has been planned for
@@ -183,3 +181,6 @@ warnings.
   are named by full path.
 - `$hour-of-day` now uses the system timezone and honors `TZ`. This is due to
   the removal of Humantime, which depends on the now-deprecated Chrono crate.
+- Charge thresholds now work on batteries that only have a start or an end
+  threshold. Watt used to ignore them unless both were present.
+- Failing to set the charge start threshold no longer skips the end threshold.

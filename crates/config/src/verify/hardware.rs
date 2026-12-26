@@ -840,20 +840,21 @@ fn verify_charge_threshold_controls(
   supply: &PowerSupply,
   diagnostics: &mut Vec<Diagnostic>,
 ) {
-  if supply.threshold_config.is_some() {
-    return;
-  }
-  for (field, expression) in [
+  for (field, expression, available) in [
     (
       "power.charge-threshold-start",
       &rule.power.charge_threshold_start,
+      supply.charge_threshold_path_start().is_some(),
     ),
     (
       "power.charge-threshold-end",
       &rule.power.charge_threshold_end,
+      supply.charge_threshold_path_end().is_some(),
     ),
   ] {
-    if matches!(constant_percentage(expression.as_ref()), Ok(Some(_))) {
+    if !available
+      && matches!(constant_percentage(expression.as_ref()), Ok(Some(_)))
+    {
       diagnostics.push(Diagnostic::warning(
         rule,
         field,

@@ -228,3 +228,66 @@ async fn local_config_outputs_work_without_a_daemon() {
   let config = DaemonConfig::parse(rendered).unwrap();
   assert_eq!(config, DaemonConfig::load_from(None).unwrap());
 }
+
+#[tokio::test]
+async fn daemon_sets_single_charge_thresholds() {
+  let mut daemon = Harness::isolated(
+    "[[rule]]\nname='end-only'\npriority=10\npower.for=['BAT0','BAT2']\npower.\
+     charge-threshold-end=60\n[[rule]]\nname='start-only'\npriority=20\npower.\
+     for=['BAT1','BAT2']\npower.charge-threshold-start=30\n",
+  );
+  for name in ["BAT0", "BAT1", "BAT2", "BAT3"] {
+    daemon.write(format!("/sys/class/power_supply/{name}/type"), "Battery");
+  }
+  let end = "/sys/class/power_supply/BAT0/charge_control_end_threshold";
+  let start = "/sys/class/power_supply/BAT1/charge_control_start_threshold";
+  let both_start =
+    "/sys/class/power_supply/BAT2/charge_control_start_threshold";
+  let both_end = "/sys/class/power_supply/BAT2/charge_control_end_threshold";
+  for (path, value) in [
+    (end, "80"),
+    (start, "40"),
+    (both_start, "40"),
+    (both_end, "80"),
+  ] {
+    daemon.write(path, value);
+  }
+  daemon.start_bus().await;
+  daemon.spawn_daemon();
+  daemon.wait_file(end, "60").await;
+  daemon.wait_file(start, "30").await;
+  daemon.wait_file(both_end, "60").await;
+  daemon.wait_file(both_start, "30").await;
+  assert!(
+    !daemon
+      .path("/sys/class/power_supply/BAT0/charge_control_start_threshold")
+      .exists()
+  );
+  assert!(
+    !daemon
+      .path("/sys/class/power_supply/BAT1/charge_control_end_threshold")
+      .exists()
+  );
+  let capabilities =
+    query(&daemon, &["config", "--json", "capabilities"]).await;
+  let devices = capabilities["devices"].as_array().unwrap();
+  for (name, controls) in [
+    ("BAT0", json!(["charge-threshold-end"])),
+    ("BAT1", json!(["charge-threshold-start"])),
+    (
+      "BAT2",
+      json!(["charge-threshold-end", "charge-threshold-start"]),
+    ),
+  ] {
+    let device = devices
+      .iter()
+      .find(|device| {
+        device["subsystem"] == "power-supply" && device["name"] == name
+      })
+      .unwrap();
+    assert_eq!(device["controls"], controls);
+  }
+  assert!(!devices.iter().any(|device| {
+    device["subsystem"] == "power-supply" && device["name"] == "BAT3"
+  }));
+}

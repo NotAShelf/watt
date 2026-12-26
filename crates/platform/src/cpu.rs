@@ -898,7 +898,7 @@ impl Delta {
   /// frequency bounds, and controls that cannot be updated or verified.
   /// Other settings may still have been applied.
   pub fn apply(&self, cpu: &mut Cpu) -> misstep::Result<()> {
-    combine_failures([
+    fs::combine_failures([
       self
         .governor
         .as_ref()
@@ -960,7 +960,7 @@ impl GlobalDelta {
     cpus: impl Iterator<Item = &'a Cpu>,
     dma_latency: &mut DmaLatency,
   ) -> misstep::Result<()> {
-    combine_failures([
+    fs::combine_failures([
       self.pstate_min_performance_percent.as_ref().map(|setting| {
         setting
           .apply(|&percent| Cpu::set_pstate_min_performance_percent(percent))
@@ -976,20 +976,6 @@ impl GlobalDelta {
       Some(dma_latency.apply(self.dma_latency_us)),
     ])
   }
-}
-
-fn combine_failures(
-  results: impl IntoIterator<Item = Option<misstep::Result<()>>>,
-) -> misstep::Result<()> {
-  let failures: Vec<_> = results
-    .into_iter()
-    .flatten()
-    .filter_map(|result| result.err().map(|error| format!("{error}")))
-    .collect();
-  if !failures.is_empty() {
-    bail!("{}", failures.join("; "));
-  }
-  Ok(())
 }
 
 #[derive(Default, Debug)]

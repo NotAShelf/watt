@@ -1182,3 +1182,67 @@ fn capabilities_include_per_cpu_controls_without_cpufreq() {
   assert_eq!(cpus[2].governors, Vec::<String>::new());
   assert_ne!(cpus[2].epbs, Vec::<String>::new());
 }
+
+#[test]
+fn single_charge_threshold_is_set_and_restored() {
+  let fixture = SystemFixture::new();
+  let end_battery = fixture.path("/sys/class/power_supply/BAT0");
+  let start_battery = fixture.path("/sys/class/power_supply/BAT1");
+  fixture.write(end_battery.join("type"), "Battery");
+  fixture.write(start_battery.join("type"), "Battery");
+  let end = end_battery.join("charge_control_end_threshold");
+  let start = start_battery.join("charge_control_start_threshold");
+  fixture.write(&end, "80");
+  fixture.write(&start, "40");
+
+  let mut system = System::default();
+  system.scan_power_supplies().unwrap();
+  let mut end_supply = system
+    .power_supplies
+    .iter()
+    .find(|s| s.name == "BAT0")
+    .unwrap()
+    .as_ref()
+    .clone();
+  let mut start_supply = system
+    .power_supplies
+    .iter()
+    .find(|s| s.name == "BAT1")
+    .unwrap()
+    .as_ref()
+    .clone();
+  assert_eq!(end_supply.charge_threshold_path_end(), Some(end.clone()));
+  assert!(end_supply.charge_threshold_path_start().is_none());
+  assert_eq!(
+    start_supply.charge_threshold_path_start(),
+    Some(start.clone())
+  );
+  assert!(start_supply.charge_threshold_path_end().is_none());
+  assert_eq!(end_supply.charge_threshold_end, 0.8);
+  assert_eq!(start_supply.charge_threshold_start, 0.4);
+
+  let _managed = begin_managed_settings_iteration();
+  power_supply::Delta {
+    charge_threshold_start: None,
+    charge_threshold_end:   Some(0.6.into()),
+  }
+  .apply(&mut end_supply)
+  .unwrap();
+  power_supply::Delta {
+    charge_threshold_start: Some(0.3.into()),
+    charge_threshold_end:   None,
+  }
+  .apply(&mut start_supply)
+  .unwrap();
+  assert_eq!(stdfs::read_to_string(&end).unwrap(), "60");
+  assert_eq!(stdfs::read_to_string(&start).unwrap(), "30");
+  assert!(end_supply.set_charge_threshold_start(0.4).is_err());
+  assert!(!end_battery.join("charge_control_start_threshold").exists());
+  assert!(start_supply.set_charge_threshold_end(0.8).is_err());
+  assert!(!start_battery.join("charge_control_end_threshold").exists());
+
+  fs::begin_settings_iteration();
+  assert!(fs::restore_unmanaged_settings().is_empty());
+  assert_eq!(stdfs::read_to_string(end).unwrap(), "80");
+  assert_eq!(stdfs::read_to_string(start).unwrap(), "40");
+}

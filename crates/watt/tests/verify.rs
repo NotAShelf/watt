@@ -117,3 +117,36 @@ async fn verification_exits_without_starting_the_daemon() {
   assert!(!conflict.status.success());
   assert!(!daemon.path("/run/watt/lock").exists());
 }
+
+#[tokio::test]
+async fn verify_warns_about_missing_charge_threshold() {
+  let harness = Harness::isolated(
+    "[[rule]]\nname='end-only'\npriority=1\npower.for=['BAT0']\npower.\
+     charge-threshold-end=60\n",
+  );
+  let end = "/sys/class/power_supply/BAT0/charge_control_end_threshold";
+  let start = "/sys/class/power_supply/BAT0/charge_control_start_threshold";
+  harness.write("/sys/class/power_supply/BAT0/type", "Battery");
+  harness.write(end, "80");
+  let config = harness.path("/config.toml");
+  let config = config.to_str().unwrap();
+  let output = harness
+    .cli(&["--verify-config=hardware", "--config", config])
+    .await;
+  assert_success(&output);
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert!(!stderr.contains("power.charge-threshold-end"), "{stderr}");
+  harness.config(
+    "[[rule]]\nname='missing-start'\npriority=1\npower.for=['BAT0']\npower.\
+     charge-threshold-start=40\npower.charge-threshold-end=60\n",
+  );
+  let output = harness
+    .cli(&["--verify-config=hardware", "--config", config])
+    .await;
+  assert_success(&output);
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert!(stderr.contains("power.charge-threshold-start"), "{stderr}");
+  assert!(!stderr.contains("power.charge-threshold-end"), "{stderr}");
+  assert_eq!(harness.read(end), "80");
+  assert!(!harness.path(start).exists());
+}
