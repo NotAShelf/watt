@@ -11,11 +11,11 @@ permissions:
 
 jobs:
   actions:
-    uses: manic-systems/workflows/.github/workflows/actions-lint.yml@02fcd089a850e25bc6eff55f74db80c12b54391e # v2
+    uses: manic-systems/workflows/.github/workflows/actions-lint.yml@d8d9f4345b3edf221a518673cb8872b52e7924ee # v2.4.0
 
   test:
     name: Test
-    uses: manic-systems/workflows/.github/workflows/rust-checks.yml@02fcd089a850e25bc6eff55f74db80c12b54391e # v2
+    uses: manic-systems/workflows/.github/workflows/rust-checks.yml@d8d9f4345b3edf221a518673cb8872b52e7924ee # v2.4.0
     with:
       os: ubuntu-latest
       install-nix: false
@@ -39,17 +39,17 @@ jobs:
 
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: ${{ matrix.target }}
 
       - name: Cache dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Build
         run: cargo build --release --target ${{ matrix.target }}
