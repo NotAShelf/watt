@@ -243,7 +243,9 @@ per second, so rapid changes may coalesce and missed signals are not replayed.
 ### Power Profiles Interface
 
 `net.hadess.PowerProfiles` at `/net/hadess/PowerProfiles` follows
-power-profiles-daemon (`performance`, `balanced`, `power-saver`):
+power-profiles-daemon (`performance`, `balanced`, `power-saver`). Property
+changes are signalled with the new values in `PropertiesChanged`, as
+power-profiles-daemon sends them.
 
 <!--markdownlint-disable MD013-->
 
