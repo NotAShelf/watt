@@ -253,7 +253,8 @@ as in power-profiles-daemon 0.20 and later: `net.hadess.PowerProfiles` at
 Both names share one state. Watt signals each change on both, with the new
 property values in `PropertiesChanged`, as power-profiles-daemon does. The
 profiles are listed lowest power first: `power-saver`, `balanced` and
-`performance`.
+`performance`. Watt applies changes to the effective profile immediately,
+without waiting for the next poll.
 
 <!--markdownlint-disable MD013-->
 

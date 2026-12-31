@@ -30,6 +30,13 @@ functionality, under the "Removed" section.
 - Configuration verification warns when `is-equal` compares
   `$power-profile-preference` with a string that is not a profile name.
 
+### Changed
+
+- Watt applies a profile change immediately instead of waiting up to 30 seconds
+  for the next poll. This also applies when a hold changes the effective
+  profile. Watt polls again a second later to pick up the higher CPU frequency
+  ceiling if the new profile re-enabled turbo.
+
 ### Fixed
 
 - Profile property changes on `net.hadess.PowerProfiles` carry the new values
