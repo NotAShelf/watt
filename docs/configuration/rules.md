@@ -52,7 +52,8 @@ Power variables and queries:
 - `"%power-supply-discharge-rate"`: fraction of capacity discharged per hour
 - `"$battery-cycles"`, `{ battery-cycles-for = "BAT0" }`: battery cycle count
 - `"%battery-health"`, `{ battery-health-for = "BAT0" }`: battery health fraction
-- `"$power-profile-preference"`: active profile (`power-saver`, `balanced`, `performance`)
+- `"$power-profile-preference"`: the effective profile, `performance`,
+  `balanced` or `power-saver`, as chosen over D-Bus and adjusted by holds.
 
 System variables and queries:
 
@@ -108,7 +109,13 @@ Comparisons:
 { is-less-than = 80.0, value = "$cpu-temperature" }
 { is-more-than = 0.8, value = { cpu-usage-since = "2sec" } }
 { is-equal = 12.0, value = "$hour-of-day", leeway = 0.5 }
+{ is-equal = "performance", value = "$power-profile-preference" }
 ```
+
+`is-equal` is true when the two numbers are strictly less than `leeway`
+apart. Without `leeway`, two numbers must be equal exactly and two strings
+must match. Comparing a number with a string, or giving `leeway` for strings,
+is an error.
 
 Arithmetic supports `plus`, `minus`, `multiply`, `divide` and `power`:
 
