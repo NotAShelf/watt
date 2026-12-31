@@ -13,8 +13,9 @@ install -Dm644 dbus/dev.notashelf.watt.policy \
 systemctl reload dbus
 ```
 
-`net.hadess.PowerProfiles.conf` permits root to own `dev.notashelf.Watt` and
-`net.hadess.PowerProfiles` and permits any user to call them.
+`net.hadess.PowerProfiles.conf` permits root to own `dev.notashelf.Watt`,
+`net.hadess.PowerProfiles` and `org.freedesktop.UPower.PowerProfiles` and
+permits any user to call them.
 `dev.notashelf.watt.policy` defines the polkit actions in
 [Daemon Commands](#daemon-commands); without it, authorized requests are denied.
 
@@ -39,9 +40,10 @@ WantedBy=multi-user.target
 ```
 
 Omit `WATT_CONFIG` to use the built-in defaults. Stop `power-profiles-daemon`
-first so it does not hold `net.hadess.PowerProfiles` and block Watt from
-registering on D-Bus. Without D-Bus, Watt still tunes, reloads on SIGHUP and
-restores settings, but daemon CLI commands cannot reach it.
+first so it does not hold `net.hadess.PowerProfiles` or
+`org.freedesktop.UPower.PowerProfiles` and block Watt from registering on
+D-Bus. Without D-Bus, Watt still tunes, reloads on SIGHUP and restores
+settings, but daemon CLI commands cannot reach it.
 
 ## Configuration Sources
 
@@ -242,10 +244,16 @@ per second, so rapid changes may coalesce and missed signals are not replayed.
 
 ### Power Profiles Interface
 
-`net.hadess.PowerProfiles` at `/net/hadess/PowerProfiles` follows
-power-profiles-daemon (`performance`, `balanced`, `power-saver`). Property
-changes are signalled with the new values in `PropertiesChanged`, as
-power-profiles-daemon sends them.
+The power-profiles-daemon compatible interface is served under two names,
+as in power-profiles-daemon 0.20 and later: `net.hadess.PowerProfiles` at
+`/net/hadess/PowerProfiles`, and `org.freedesktop.UPower.PowerProfiles` at
+`/org/freedesktop/UPower/PowerProfiles`. KDE Plasma 6 and `powerprofilesctl`
+0.30 use only the latter.
+
+Both names share one state. Watt signals each change on both, with the new
+property values in `PropertiesChanged`, as power-profiles-daemon does. The
+profiles are listed lowest power first: `power-saver`, `balanced` and
+`performance`.
 
 <!--markdownlint-disable MD013-->
 
@@ -253,6 +261,7 @@ power-profiles-daemon sends them.
 | ---------------------- | -------- | -------- | -------------------------------------------------------------------------- |
 | `ActiveProfile`        | property | `s`      | Effective profile; writing sets preferred profile and releases all holds   |
 | `Profiles`             | property | `aa{sv}` | `Profile`, `Driver`, `CpuDriver` (`watt`)                                  |
+| `Version`              | property | `s`      | Watt's version                                                             |
 | `Actions`              | property | `as`     | Always empty                                                               |
 | `PerformanceDegraded`  | property | `s`      | Same value as the native property                                          |
 | `PerformanceInhibited` | property | `s`      | Reason of one active hold, or empty                                        |
