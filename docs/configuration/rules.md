@@ -54,6 +54,8 @@ Power variables and queries:
 - `"%battery-health"`, `{ battery-health-for = "BAT0" }`: battery health fraction
 - `"$power-profile-preference"`: the effective profile, `performance`,
   `balanced` or `power-saver`, as chosen over D-Bus and adjusted by holds.
+  The built-in configuration acts on it with `power-saver-profile` and
+  `performance-profile`; `balanced` leaves the automatic rules in charge.
 
 System variables and queries:
 

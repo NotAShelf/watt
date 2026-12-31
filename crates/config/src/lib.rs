@@ -19,6 +19,7 @@ mod rule;
 pub use expression::Expression;
 pub use rule::EvaluatedRule;
 
+#[cfg(test)] mod default_rules_tests;
 #[cfg(test)] mod eval_tests;
 #[cfg(test)] mod is_equal_tests;
 #[cfg(test)] mod test_support;
